@@ -580,6 +580,36 @@ def test_slicer_and_macro_safety():
         log_fail("COLD_PULL missing Z clearance lift before purge")
     log_pass("COLD_PULL verified ensuring safe Z clearance above bed before purging.")
 
+def test_klipper_rawconfigparser_simulation():
+    print("\n--- Test Suite 9: Exact Klipper RawConfigParser Inline-Comment Simulation ---")
+    env = create_klipper_jinja_env()
+    cfg_files = [
+        os.path.join(CONFIG_DIR, "printer.cfg"),
+        os.path.join(CONFIG_DIR, "Macro.cfg"),
+        os.path.join(CONFIG_DIR, "smart_filament.cfg"),
+    ]
+    for cpath in cfg_files:
+        cname = os.path.basename(cpath)
+        # Exactly replicate Klipper's configfile.py: _create_fileconfig
+        parser = configparser.RawConfigParser(strict=False, inline_comment_prefixes=(';', '#'))
+        with open(cpath, 'r', encoding='utf-8') as f:
+            parser.read_file(f)
+        for sec in parser.sections():
+            if parser.has_option(sec, 'gcode'):
+                raw_gcode = parser.get(sec, 'gcode')
+                try:
+                    env.parse(raw_gcode)
+                except jinja2.TemplateSyntaxError as e:
+                    log_fail(f"Klipper comment stripping caused Jinja2 syntax error in [{sec}] of {cname} (line {e.lineno}): {e.message}")
+            if parser.has_option(sec, 'name'):
+                raw_name = parser.get(sec, 'name')
+                if '{' in raw_name:
+                    try:
+                        env.parse(raw_name)
+                    except jinja2.TemplateSyntaxError as e:
+                        log_fail(f"Klipper comment stripping caused Jinja2 syntax error in name of [{sec}] of {cname}: {e.message}")
+        log_pass(f"Verified {cname} parses cleanly through Klipper RawConfigParser inline-comment stripping.")
+
 def main():
     print("=" * 70)
     print("SOVOL SV08 SMART FILAMENT UPGRADE - AUTOMATED VERIFICATION SUITE")
@@ -593,8 +623,9 @@ def main():
         test_lcd_menu()
         test_safe_temperature_bounds()
         test_slicer_and_macro_safety()
+        test_klipper_rawconfigparser_simulation()
         print("\n" + "=" * 70)
-        print("ALL 8 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
+        print("ALL 9 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
         print("=" * 70)
         return 0
     except TestFailure as e:
