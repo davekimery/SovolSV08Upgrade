@@ -79,7 +79,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
     def test_set_filament_profile_petcf(self):
         out = self.render_macro(self.smart_macros, "SET_FILAMENT_PROFILE", {"MATERIAL": "Fiberon PET-CF"})
         self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_type VALUE=\"'PET-CF'\"", out)
-        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=320", out)
+        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=285", out)
 
     def test_set_filament_profile_pa612cf_override_temp(self):
         out = self.render_macro(self.smart_macros, "SET_FILAMENT_PROFILE", {"MATERIAL": "PA612-CF", "TEMP": "295"})
@@ -122,7 +122,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertIn("BEEP COUNT=2 DUR=150", out)
         sensor_disable_idx = out.find("SET_FILAMENT_SENSOR SENSOR=btt_sfs ENABLE=0")
         self.assertNotEqual(sensor_disable_idx, -1)
-        extrude_idx = out.find("G1 E50 F300")
+        extrude_idx = out.find("G1 E30 F180")
         self.assertNotEqual(extrude_idx, -1)
         self.assertGreater(extrude_idx, sensor_disable_idx)
         # Step 3: Interactive Prompt, arms safety timeout and displays Moonraker prompts
@@ -135,16 +135,16 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertNotIn("M104 S0", out)
 
     def test_load_petcf_preset_temperatures(self):
-        # Fiberon PET-CF: Load 300C, Print 320C
+        # Fiberon PET-CF: Load 285C, Print 285C
         out = self.render_macro(self.smart_macros, "LOAD_FILAMENT", {"MATERIAL": "PET-CF"})
-        self.assertIn("M109 S300", out, "PET-CF must heat to 300C for loading")
-        self.assertIn("target_temp VALUE=300", out)
-        self.assertIn("print_temp VALUE=320", out)
+        self.assertIn("M109 S285", out, "PET-CF must heat to 285C for loading")
+        self.assertIn("target_temp VALUE=285", out)
+        self.assertIn("print_temp VALUE=285", out)
         self.assertIn("load_material VALUE=\"'PET-CF'\"", out)
         
-        # When user clicks LOAD_DONE, active profile is recorded with 320C print temp
-        done_out = self.render_macro(self.smart_macros, "LOAD_DONE", load_mat="PET-CF", print_temp=320)
-        self.assertIn("SET_FILAMENT_PROFILE MATERIAL='PET-CF' TEMP=320", done_out)
+        # When user clicks LOAD_DONE, active profile is recorded with 285C print temp
+        done_out = self.render_macro(self.smart_macros, "LOAD_DONE", load_mat="PET-CF", print_temp=285)
+        self.assertIn("SET_FILAMENT_PROFILE MATERIAL='PET-CF' TEMP=285", done_out)
 
     def test_load_filament_paused_state(self):
         # When paused, heater must NOT be turned off
@@ -181,8 +181,8 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertNotEqual(rapid_retract, -1)
         self.assertGreater(rapid_retract, purge)
         
-        # 5. Dwell 4 seconds
-        dwell = out.find("G4 P4000")
+        # 5. Dwell 2 seconds
+        dwell = out.find("G4 P2000")
         self.assertNotEqual(dwell, -1)
         self.assertGreater(dwell, rapid_retract)
         
@@ -339,15 +339,15 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertIn("M104 S240", out, "UNLOAD_FILAMENT must maintain nozzle target temperature when paused")
 
     def test_load_petcf_paused_restores_print_temperature(self):
-        # Fiberon PET-CF loads at 300C, but prints at 320C.
-        # When paused, LOAD_FILAMENT heats to 300C for extrusion and keeps heater active.
+        # Fiberon PET-CF loads and prints at 285C.
+        # When paused, LOAD_FILAMENT heats to 285C for extrusion and keeps heater active.
         out = self.render_macro(self.smart_macros, "LOAD_FILAMENT", {"MATERIAL": "PET-CF"}, printing_state="paused")
-        self.assertIn("M109 S300", out, "PET-CF must load at 300C")
+        self.assertIn("M109 S285", out, "PET-CF must load at 285C")
         self.assertNotIn("M104 S0", out, "LOAD_FILAMENT must not shut off heater")
 
-        # When LOAD_DONE is called while paused, it restores nozzle target to print temp (320C)
-        done_out = self.render_macro(self.smart_macros, "LOAD_DONE", printing_state="paused", load_mat="PET-CF", print_temp=320)
-        self.assertIn("M104 S320", done_out, "LOAD_DONE must set heater target to print temp (320C) when paused")
+        # When LOAD_DONE is called while paused, it restores nozzle target to print temp (285C)
+        done_out = self.render_macro(self.smart_macros, "LOAD_DONE", printing_state="paused", load_mat="PET-CF", print_temp=285)
+        self.assertIn("M104 S285", done_out, "LOAD_DONE must set heater target to print temp (285C) when paused")
         self.assertNotIn("M104 S0", done_out, "LOAD_DONE must not shut off heater when paused")
 
     def test_cold_pull_rejected_when_paused(self):
@@ -502,7 +502,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
             ("Generic ABS", "ABS", 260),
             ("Generic ASA", "ABS", 260),
             ("Polymaker PolyLite ASA", "ABS", 260),
-            ("Fiberon PET-CF @SV08", "PET-CF", 320),
+            ("Fiberon PET-CF @SV08", "PET-CF", 285),
             ("Fiberon PA612-CF", "PA612-CF", 290),
             ("Generic TPU", "TPU", 220),
             ("Generic PC", "PC", 280),

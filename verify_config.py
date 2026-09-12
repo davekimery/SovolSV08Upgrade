@@ -348,7 +348,7 @@ class MockPrinter:
                     "PLA": {"load": 210, "print": 210, "cold_pull": 90},
                     "PETG": {"load": 240, "print": 240, "cold_pull": 130},
                     "ABS": {"load": 260, "print": 260, "cold_pull": 150},
-                    "PET-CF": {"load": 300, "print": 320, "cold_pull": 130},
+                    "PET-CF": {"load": 285, "print": 285, "cold_pull": 130},
                     "PA612-CF": {"load": 290, "print": 290, "cold_pull": 140},
                     "TPU": {"load": 220, "print": 220, "cold_pull": 100},
                     "PC": {"load": 280, "print": 280, "cold_pull": 150}
@@ -789,7 +789,7 @@ def test_safe_temperature_bounds():
         "PLA":       {"load": 210, "print": 210, "cold_pull": 90},
         "PETG":      {"load": 240, "print": 240, "cold_pull": 130},
         "ABS":       {"load": 260, "print": 260, "cold_pull": 150},
-        "PET-CF":    {"load": 300, "print": 320, "cold_pull": 130},
+        "PET-CF":    {"load": 285, "print": 285, "cold_pull": 130},
         "PA612-CF":  {"load": 290, "print": 290, "cold_pull": 140},
         "TPU":       {"load": 220, "print": 220, "cold_pull": 100},
         "PC":        {"load": 280, "print": 280, "cold_pull": 150},
