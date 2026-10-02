@@ -28,21 +28,25 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.env = create_klipper_jinja_env()
         self.smart_macros = extract_macro_gcodes(os.path.join(CONFIG_DIR, "smart_filament.cfg"))
         self.macro_macros = extract_macro_gcodes(os.path.join(CONFIG_DIR, "Macro.cfg"))
+        self.plr_macros = extract_macro_gcodes(os.path.join(CONFIG_DIR, "plr.cfg"))
         self.delayed_macros = extract_delayed_gcodes(os.path.join(CONFIG_DIR, "smart_filament.cfg"))
         self.menu_items = extract_menu_items(os.path.join(CONFIG_DIR, "smart_filament.cfg"))
         self.printer = MockPrinter()
 
-    def render_macro(self, macro_dict, name, params=None, state="Prepare", printing_state="standby", ext_temp=210.0, ext_target=None, resume_state=None, homed_axes="xyz", z_pos=15.0, is_loading=False, loading_status="", load_mat="PLA", print_temp=210, load_target=210, is_drying=False, dry_mat="", bed_temp=0, rem_time=0):
+    def render_macro(self, macro_dict, name, params=None, state="Prepare", printing_state="standby", ext_temp=210.0, ext_target=None, resume_state=None, homed_axes="xyz", z_pos=15.0, is_loading=False, loading_status="", load_mat="PLA", print_temp=210, load_target=210, is_drying=False, dry_mat="", bed_temp=0, rem_time=0, is_recovery=False, recovery_saved_speed=100, recovery_saved_temp=210, recovery_saved_fan=0.0, recovery_z_resume=0.0, recovery_layers=1, record_ext_temp=0, fan0_speed=0.0, fan1_speed=0.0, fan3_speed=0.0, is_paused=False, filament_detected=True):
         if params is None:
             params = {}
         gcode = macro_dict[name]
         template = self.env.from_string(gcode)
         
         self.printer.print_stats.state = printing_state
+        self.printer.pause_resume.is_paused = is_paused or (printing_state == "paused")
         self.printer.extruder.temperature = ext_temp
         self.printer.toolhead.homed_axes = homed_axes
         self.printer.gcode_move.position.z = z_pos
+        self.printer._dict_access["filament_motion_sensor btt_sfs"].filament_detected = filament_detected
         self.printer._dict_access["gcode_macro START_PRINT"].state = state
+        self.printer._dict_access["gcode_macro START_PRINT"].record_extruder_temp = record_ext_temp
         self.printer._dict_access["gcode_macro LOAD_FILAMENT"].is_loading = is_loading
         self.printer._dict_access["gcode_macro LOAD_FILAMENT"].loading_status = loading_status
         self.printer._dict_access["gcode_macro LOAD_FILAMENT"].target_temp = load_target
@@ -52,6 +56,16 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.printer._dict_access["gcode_macro DRY_FILAMENT"].drying_material = dry_mat
         self.printer._dict_access["gcode_macro DRY_FILAMENT"].target_bed_temp = bed_temp
         self.printer._dict_access["gcode_macro DRY_FILAMENT"].remaining_time = rem_time
+
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].is_active = is_recovery
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].saved_speed = recovery_saved_speed
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].saved_temp = recovery_saved_temp
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].saved_fan_speed = recovery_saved_fan
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].z_resume = recovery_z_resume
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].remaining_layers = recovery_layers
+        self.printer._dict_access["fan_generic fan0"].speed = fan0_speed
+        self.printer._dict_access["fan_generic fan1"].speed = fan1_speed
+        self.printer._dict_access["fan_generic fan3"].speed = fan3_speed
 
         if ext_target is not None:
             self.printer.extruder.target = ext_target
@@ -918,6 +932,407 @@ class TestFilamentLogicDeep(unittest.TestCase):
 
         out_petcf = self.render_macro(self.smart_macros, "LOAD_PETCF", {"TEMP": "315"})
         self.assertIn('LOAD_FILAMENT MATERIAL=PET-CF TEMP="315"', out_petcf)
+
+    # -------------------------------------------------------------
+    # Recovery Layer System (RESUME_FIRST_LAYER) Unit Tests
+    # -------------------------------------------------------------
+    def test_resume_first_layer_default_parameters(self):
+        # Default invocation: 40% speed, +10C temp boost (210 -> 220C), M107 fan shutoff, arms watchdog, calls RESUME
+        out = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {}, ext_temp=210.0, ext_target=210, z_pos=15.0)
+        self.assertIn("M220 S40", out, "RESUME_FIRST_LAYER must apply default 40% speed override")
+        self.assertIn("M107", out, "RESUME_FIRST_LAYER must shut off part cooling fans")
+        self.assertIn("M104 S220", out, "RESUME_FIRST_LAYER must elevate temp by +10C over 210C setpoint")
+        self.assertIn("is_active VALUE=True", out)
+        self.assertIn("saved_temp VALUE=210", out)
+        self.assertIn("saved_speed VALUE=100", out)
+        self.assertIn("z_resume VALUE=15.0", out)
+        self.assertIn("remaining_layers VALUE=1", out)
+        self.assertIn("action:prompt_end", out, "RESUME_FIRST_LAYER must dismiss interactive action prompt")
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=1", out)
+        self.assertIn("RESUME", out, "RESUME_FIRST_LAYER must call RESUME to resume the print")
+
+    def test_resume_first_layer_speed_override(self):
+        # Explicit SPEED override parameter
+        out_30 = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"SPEED": "30"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("M220 S30", out_30)
+
+        out_60 = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"SPEED": "60"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("M220 S60", out_60)
+
+    def test_resume_first_layer_speed_clamping(self):
+        # Speed outside [10%, 200%] must be clamped
+        out_low = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"SPEED": "5"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("M220 S10", out_low)
+
+        out_high = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"SPEED": "300"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("M220 S200", out_high)
+
+    def test_resume_first_layer_temp_boost(self):
+        # Custom TEMP_BOOST parameter
+        out_boost = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"TEMP_BOOST": "15"}, ext_temp=240.0, ext_target=240)
+        self.assertIn("M104 S255", out_boost, "240C + 15C boost must set nozzle to 255C")
+
+    def test_resume_first_layer_explicit_temp(self):
+        # Explicit TEMP overrides TEMP_BOOST
+        out_temp = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"TEMP": "250", "TEMP_BOOST": "20"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("M104 S250", out_temp, "Explicit TEMP=250 must override boost")
+
+    def test_resume_first_layer_slicer_init_temp(self):
+        # Uses slicer initial layer temp saved from START_PRINT if greater than current setpoint
+        out = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {}, ext_temp=220.0, ext_target=220, record_ext_temp=235)
+        self.assertIn("M104 S235", out, "Should use saved slicer initial temp 235C")
+
+    def test_resume_first_layer_temperature_clamping(self):
+        # Safe bounds clamping [150C, 350C]
+        out_high = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"TEMP": "400"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("M104 S350", out_high, "Must clamp to max_temp 350C")
+
+        out_low = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"TEMP": "100"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("M104 S150", out_low, "Must clamp to min_extrude_temp 150C")
+
+    def test_resume_first_layer_layers_parameter(self):
+        # LAYERS parameter sets remaining_layers
+        out = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"LAYERS": "2"}, ext_temp=210.0, ext_target=210)
+        self.assertIn("remaining_layers VALUE=2", out)
+
+    def test_m106_intercepted_during_recovery(self):
+        # During recovery layer, M106 must intercept part cooling fan commands without turning on fan0/fan1
+        out = self.render_macro(self.macro_macros, "M106", {"S": "255"}, is_recovery=True)
+        self.assertIn("saved_fan_speed VALUE=1.0", out)
+        self.assertIn("M106 intercepted", out)
+        self.assertNotIn("SET_FAN_SPEED FAN='fan0'", out)
+        self.assertNotIn("SET_FAN_SPEED FAN='fan1'", out)
+
+        # But exhaust fan (P3) is NOT part cooling and should still be controlled
+        out_p3 = self.render_macro(self.macro_macros, "M106", {"P": "3", "S": "128"}, is_recovery=True)
+        self.assertIn("SET_FAN_SPEED FAN=fan3 SPEED=0.5019607843137255", out_p3)
+
+    def test_m106_normal_when_not_recovery(self):
+        # When recovery is NOT active, M106 normally powers part cooling fans
+        out = self.render_macro(self.macro_macros, "M106", {"S": "255"}, is_recovery=False)
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=1.0", out)
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=1.0", out)
+
+    def test_m107_during_recovery(self):
+        # M107 during recovery layer resets saved_fan_speed to 0 and keeps cooling fans off
+        out = self.render_macro(self.macro_macros, "M107", {}, is_recovery=True)
+        self.assertIn("saved_fan_speed VALUE=0.0", out)
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=0", out)
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=0", out)
+
+    def test_recovery_watchdog_same_layer_continues(self):
+        # Watchdog: toolhead has NOT advanced to next layer (z_pos <= z_resume + 0.05) -> timer reschedules
+        out = self.render_macro(
+            self.delayed_macros,
+            "_RECOVERY_LAYER_WATCHDOG",
+            is_recovery=True,
+            printing_state="printing",
+            z_pos=15.0,
+            recovery_z_resume=15.0,
+            recovery_layers=1
+        )
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=1", out)
+        self.assertNotIn("M220 S100", out)
+
+    def test_recovery_watchdog_advances_layer_restores_all(self):
+        # Watchdog: toolhead advances (z_pos > z_resume + 0.05) -> restores speed, temp, fan, disarms watchdog
+        out = self.render_macro(
+            self.delayed_macros,
+            "_RECOVERY_LAYER_WATCHDOG",
+            is_recovery=True,
+            printing_state="printing",
+            z_pos=15.1,
+            recovery_z_resume=15.0,
+            recovery_saved_speed=100,
+            recovery_saved_temp=210,
+            recovery_saved_fan=0.8,
+            recovery_layers=1
+        )
+        self.assertIn("M220 S100", out, "Must restore standard print speed 100%")
+        self.assertIn("M104 S210", out, "Must restore saved nozzle temperature 210C")
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=0.8", out, "Must restore saved cooling fan speed")
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=0.8", out, "Must restore saved cooling fan speed")
+        self.assertIn("is_active VALUE=False", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+        self.assertIn("Recovery complete", out)
+
+    def test_recovery_watchdog_multi_layer_decrement(self):
+        # Watchdog with remaining_layers=2: decrements to 1, updates z_resume, does not restore M220 S100 yet
+        out = self.render_macro(
+            self.delayed_macros,
+            "_RECOVERY_LAYER_WATCHDOG",
+            is_recovery=True,
+            printing_state="printing",
+            z_pos=15.1,
+            recovery_z_resume=15.0,
+            recovery_layers=2
+        )
+        self.assertIn("remaining_layers VALUE=1", out)
+        self.assertIn("z_resume VALUE=15.1", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=1", out)
+        self.assertNotIn("M220 S100", out)
+
+    def test_cancel_print_and_end_print_clean_recovery(self):
+        # CANCEL_PRINT and END_PRINT cleanly disarm recovery layer timer and reset is_active flag
+        out_cancel = self.render_macro(self.macro_macros, "CANCEL_PRINT", is_recovery=True)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out_cancel)
+        self.assertIn("is_active VALUE=False", out_cancel)
+
+        out_end = self.render_macro(self.macro_macros, "END_PRINT", is_recovery=True)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out_end)
+        self.assertIn("is_active VALUE=False", out_end)
+
+    def test_start_print_cleans_recovery(self):
+        # START_PRINT disarms recovery watchdog and resets is_active if dangling
+        out_start = self.render_macro(self.macro_macros, "START_PRINT", {"EXTRUDER": "210", "BED": "60"}, state="Prepare", is_recovery=True)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out_start)
+        self.assertIn("is_active VALUE=False", out_start)
+
+    def test_pause_records_z_resume_and_shows_prompt(self):
+        # PAUSE records z_resume before lifting Z and renders interactive action prompt
+        out = self.render_macro(self.macro_macros, "PAUSE", z_pos=12.4, fan0_speed=0.65)
+        self.assertIn("z_resume VALUE=12.4", out)
+        self.assertIn("saved_fan_speed VALUE=0.65", out)
+        self.assertIn('action:prompt_begin Print Paused', out)
+        self.assertIn('action:prompt_button Resume (1st Layer Properties)|RESUME_FIRST_LAYER|primary', out)
+        self.assertIn('action:prompt_button Standard Resume|RESUME|secondary', out)
+        self.assertIn('action:prompt_show', out)
+
+    def test_resume_macro_dismisses_prompt_and_disarms_recovery(self):
+        # RESUME dismisses action prompts and disarms watchdog if resuming normally
+        out = self.render_macro(self.macro_macros, "RESUME", is_recovery=False)
+        self.assertIn("action:prompt_end", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+
+    def test_lcd_menu_resume_items(self):
+        # Physical 12864 LCD menu has Resume (1st Layer) and Resume (Normal)
+        self.assertIn("__main __filament __resume_first_layer", self.menu_items)
+        self.assertIn("__main __filament __resume_normal", self.menu_items)
+
+        item_rfl = self.menu_items["__main __filament __resume_first_layer"]
+        item_norm = self.menu_items["__main __filament __resume_normal"]
+
+        self.assertEqual(item_rfl["type"], "command")
+        self.assertEqual(item_norm["type"], "command")
+        self.assertEqual(item_rfl["name"], "Resume (1st Layer)")
+        self.assertEqual(item_norm["name"], "Resume (Normal)")
+        self.assertIn("RESUME_FIRST_LAYER", item_rfl["gcode"])
+        self.assertIn("RESUME", item_norm["gcode"])
+
+    def test_resume_macro_resets_recovery_state_when_resumed_normally(self):
+        # When user clicks Standard Resume (RESUME with no params) after recovery pause:
+        # Must disarm watchdog, reset is_active, restore M220 S100, restore saved_temp, and restore saved fans
+        out = self.render_macro(
+            self.macro_macros,
+            "RESUME",
+            is_recovery=True,
+            recovery_saved_temp=245,
+            recovery_saved_fan=0.75,
+            ext_target=245,
+            ext_temp=245
+        )
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+        self.assertIn("is_active VALUE=False", out)
+        self.assertIn("M220 S100", out, "Normal RESUME must restore speed to 100%")
+        self.assertIn("M104 S245", out, "Normal RESUME must restore saved normal print temp")
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=0.75", out, "Normal RESUME must restore fan0")
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=0.75", out, "Normal RESUME must restore fan1")
+
+    def test_resume_first_layer_cold_nozzle_uses_saved_temp(self):
+        # If nozzle heater was shut off during pause (ext_target=0), RESUME_FIRST_LAYER
+        # must retrieve saved_temp (245C) rather than falling back to default 210C!
+        out = self.render_macro(
+            self.smart_macros,
+            "RESUME_FIRST_LAYER",
+            {},
+            ext_target=0,
+            ext_temp=25.0,
+            recovery_saved_temp=245
+        )
+        self.assertIn("M104 S255", out, "Must elevate +10C over saved_temp (245 -> 255C)")
+        self.assertIn("saved_temp VALUE=245", out, "Must preserve true print temp in saved_temp")
+        self.assertIn("RESUME RECOVERY=1", out, "Must pass RECOVERY=1 to RESUME")
+
+    def test_pause_records_saved_temp(self):
+        # PAUSE records the active print temperature into saved_temp
+        out = self.render_macro(self.macro_macros, "PAUSE", ext_target=250.0, is_recovery=False)
+        self.assertIn("saved_temp VALUE=250", out)
+
+    def test_pause_during_active_recovery_resets_and_restores(self):
+        # If print is paused AGAIN while recovery layer is active:
+        # PAUSE must disarm watchdog, set is_active=False, restore M220 S100, and restore normal nozzle temp
+        # Crucially: it must NOT clobber normal temp with elevated target, and must NOT clobber saved_fan_speed
+        out = self.render_macro(self.macro_macros, "PAUSE", is_recovery=True, recovery_saved_temp=240, ext_target=250)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+        self.assertIn("is_active VALUE=False", out)
+        self.assertIn("M220 S100", out)
+        self.assertIn("M104 S240", out)
+        self.assertNotIn("M104 S250", out, "Must not clobber restored normal temperature with elevated recovery target")
+        self.assertNotIn("saved_fan_speed VALUE=0.0", out, "Must not overwrite saved fan speed with 0.0 when paused during recovery")
+
+    def test_reset_recovery_layer_macro_emits_m220_s100(self):
+        # _RESET_RECOVERY_LAYER must emit M220 S100 to restore feedrate factor
+        out = self.render_macro(self.smart_macros, "_RESET_RECOVERY_LAYER")
+        self.assertIn("M220 S100", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+        self.assertIn("is_active VALUE=False", out)
+
+    def test_reset_recovery_layer_restores_temp_and_fan_when_active(self):
+        # If _RESET_RECOVERY_LAYER is invoked while recovery is active, it must restore normal temp and saved fan speed
+        out = self.render_macro(self.smart_macros, "_RESET_RECOVERY_LAYER", is_recovery=True, recovery_saved_temp=245, recovery_saved_fan=0.65)
+        self.assertIn("M104 S245", out, "Must restore normal saved_temp before reset")
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=0.65", out, "Must restore saved fan0 speed")
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=0.65", out, "Must restore saved fan1 speed")
+        self.assertIn("M220 S100", out)
+        self.assertIn("is_active VALUE=False", out)
+
+    def test_cancel_and_start_print_restore_m220_s100(self):
+        # CANCEL_PRINT and START_PRINT must emit M220 S100 if recovery was active
+        out_cancel = self.render_macro(self.macro_macros, "CANCEL_PRINT", is_recovery=True)
+        self.assertIn("M220 S100", out_cancel)
+
+        out_start = self.render_macro(self.macro_macros, "START_PRINT", {"EXTRUDER": "210", "BED": "60"}, state="Prepare", is_recovery=True)
+        self.assertIn("M220 S100", out_start)
+
+    def test_start_print_unconditionally_resets_m220(self):
+        # START_PRINT must unconditionally emit M220 S100 so new jobs never inherit a throttled feedrate
+        out_start = self.render_macro(self.macro_macros, "START_PRINT", {"EXTRUDER": "210", "BED": "60"}, state="Prepare", is_recovery=False)
+        self.assertIn("M220 S100", out_start, "START_PRINT must always ensure M220 S100")
+
+    def test_resume_missing_filament_aborts_active_recovery(self):
+        # If filament is missing on resume, RESUME must disarm watchdog, set is_active=False, and restore M220 S100
+        out = self.render_macro(self.macro_macros, "RESUME", is_recovery=True, recovery_saved_temp=240, recovery_saved_fan=0.8, filament_detected=False)
+        self.assertIn("Please Insert filament in Sensor!", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+        self.assertIn("is_active VALUE=False", out)
+        self.assertIn("M220 S100", out)
+        self.assertIn("M104 S240", out, "Must restore pre-pause nozzle temperature while waiting for filament")
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=0.8", out, "Must restore fan speed while waiting for filament")
+        self.assertIn("_SHOW_RESUME_PROMPT", out)
+
+    def test_resume_standard_after_heater_timeout_uses_saved_temp(self):
+        # When printer is resumed normally after nozzle timed out to 0C, RESUME must recall saved_temp
+        out = self.render_macro(self.macro_macros, "RESUME", ext_temp=50.0, ext_target=0.0, recovery_saved_temp=255, is_recovery=False)
+        self.assertIn("M104 S255", out, "Must heat to saved_temp (255C) instead of falling back to default 210C")
+        self.assertIn("M109 S255", out, "Must wait for 255C")
+
+    def test_resume_standard_after_heater_timeout_uses_slicer_init_temp(self):
+        # If saved_temp was 0, RESUME must fall back to slicer record_extruder_temp
+        out = self.render_macro(self.macro_macros, "RESUME", ext_temp=50.0, ext_target=0.0, recovery_saved_temp=0, record_ext_temp=245, is_recovery=False)
+        self.assertIn("M104 S245", out, "Must heat to slicer init temp (245C)")
+        self.assertIn("M109 S245", out, "Must wait for 245C")
+
+    def test_print_end_plr_cleans_recovery_and_resets_m220(self):
+        # PRINT_END in plr.cfg must cleanly disarm watchdog, reset is_active, and restore M220 S100
+        out = self.render_macro(self.plr_macros, "PRINT_END", is_recovery=True)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=RESUME_FIRST_LAYER VARIABLE=is_active VALUE=False", out)
+        self.assertIn("M220 S100", out)
+
+    def test_recovery_spiralized_vase_mode_continuous_z(self):
+        # Simulate continuous Z climb during vase mode with LAYERS=3
+        wd = self.delayed_macros["_RECOVERY_LAYER_WATCHDOG"]
+        tpl = self.env.from_string(wd)
+
+        # Step 1: Initial position Z=15.00, move to Z=15.02 (same perimeter, <= 15.05)
+        self.printer.print_stats.state = "printing"
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].is_active = True
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].remaining_layers = 3
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].z_resume = 15.00
+        self.printer.gcode_move.position.z = 15.02
+        ctx1 = {
+            "printer": self.printer,
+            "action_respond_info": lambda msg: f"// {msg}",
+        }
+        out1 = tpl.render(ctx1)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=1", out1)
+        self.assertNotIn("remaining_layers", out1)
+
+        # Step 2: Z advances to 15.06 (> 15.05 threshold) -> decrements to 2 remaining layers, updates z_resume to 15.06
+        self.printer.gcode_move.position.z = 15.06
+        out2 = tpl.render(ctx1)
+        self.assertIn("remaining_layers VALUE=2", out2)
+        self.assertIn("z_resume VALUE=15.06", out2)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=1", out2)
+
+        # Step 3: Advance state to 2 remaining layers, z_resume=15.06, toolhead at 15.12 (> 15.11 threshold)
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].remaining_layers = 2
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].z_resume = 15.06
+        self.printer.gcode_move.position.z = 15.12
+        out3 = tpl.render(ctx1)
+        self.assertIn("remaining_layers VALUE=1", out3)
+        self.assertIn("z_resume VALUE=15.12", out3)
+
+        # Step 4: Advance state to 1 remaining layer, z_resume=15.12, toolhead at 15.18 (> 15.17 threshold)
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].remaining_layers = 1
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].z_resume = 15.12
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].saved_temp = 240
+        self.printer._dict_access["gcode_macro RESUME_FIRST_LAYER"].saved_fan_speed = 0.5
+        self.printer.gcode_move.position.z = 15.18
+        out4 = tpl.render(ctx1)
+        self.assertIn("M220 S100", out4)
+        self.assertIn("M104 S240", out4)
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=0.5", out4)
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=0.5", out4)
+        self.assertIn("is_active VALUE=False", out4)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out4)
+
+    def test_m106_speed_clamping(self):
+        # M106 with S > 255 must clamp speed to 1.0
+        out_high = self.render_macro(self.macro_macros, "M106", {"S": "300"}, is_recovery=False)
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=1.0", out_high)
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=1.0", out_high)
+
+    def test_resume_first_layer_m107_does_not_clobber_saved_fan(self):
+        # In RESUME_FIRST_LAYER, M107 must execute BEFORE setting is_active=True and saved_fan_speed
+        # so sequential execution preserves the true pre-pause cooling fan speed
+        out = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {}, ext_temp=240, ext_target=240, fan0_speed=0.8)
+        m107_pos = out.find("M107")
+        active_pos = out.find("is_active VALUE=True")
+        saved_fan_pos = out.find("saved_fan_speed VALUE=0.8")
+        self.assertNotEqual(m107_pos, -1, "M107 must be in RESUME_FIRST_LAYER")
+        self.assertNotEqual(active_pos, -1, "is_active VALUE=True must be in RESUME_FIRST_LAYER")
+        self.assertNotEqual(saved_fan_pos, -1, "saved_fan_speed VALUE=0.8 must be in RESUME_FIRST_LAYER")
+        self.assertLess(m107_pos, active_pos, "M107 must precede is_active=True to prevent clobbering saved_fan_speed")
+        self.assertLess(m107_pos, saved_fan_pos, "M107 must precede saved_fan_speed assignment")
+
+    def test_resume_standard_after_pause_during_recovery_restores_fan_and_temp(self):
+        # When print is paused during active recovery, PAUSE sets is_active=False.
+        # A subsequent Standard Resume (RESUME with is_recovery=False) MUST unconditionally
+        # restore M220 S100, M104 S{saved_temp}, and SET_FAN_SPEED to saved_fan_speed!
+        out = self.render_macro(
+            self.macro_macros,
+            "RESUME",
+            is_recovery=False,
+            recovery_saved_temp=245,
+            recovery_saved_fan=0.75,
+            ext_target=245,
+            ext_temp=245
+        )
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out)
+        self.assertIn("is_active VALUE=False", out)
+        self.assertIn("M220 S100", out, "Standard RESUME must restore speed to 100%")
+        self.assertIn("M104 S245", out, "Standard RESUME must restore saved normal print temp")
+        self.assertIn("SET_FAN_SPEED FAN=fan0 SPEED=0.75", out, "Standard RESUME must restore fan0")
+        self.assertIn("SET_FAN_SPEED FAN=fan1 SPEED=0.75", out, "Standard RESUME must restore fan1")
+
+    def test_cancel_and_end_print_unconditionally_clean_recovery(self):
+        # CANCEL_PRINT and END_PRINT must unconditionally disarm watchdog and reset is_active
+        # even when rendered with is_recovery=False (e.g. after mid-recovery pause)
+        out_cancel = self.render_macro(self.macro_macros, "CANCEL_PRINT", is_recovery=False)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out_cancel)
+        self.assertIn("is_active VALUE=False", out_cancel)
+        self.assertIn("M220 S100", out_cancel)
+
+        out_end = self.render_macro(self.macro_macros, "END_PRINT", is_recovery=False)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out_end)
+        self.assertIn("is_active VALUE=False", out_end)
+        self.assertIn("M220 S100", out_end)
+
+        out_plr = self.render_macro(self.plr_macros, "PRINT_END", is_recovery=False)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out_plr)
+        self.assertIn("is_active VALUE=False", out_plr)
+        self.assertIn("M220 S100", out_plr)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

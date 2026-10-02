@@ -368,10 +368,24 @@ class MockPrinter:
                 "total_time": 0,
                 "remaining_time": 0
             })(),
-            "gcode_macro START_PRINT": type("StartPrint", (), {"state": "Prepare", "execute": "true"})(),
-            "gcode_macro RESUME": type("Resume", (), {"execute": "true", "state": "normal"})()
+            "gcode_macro START_PRINT": type("StartPrint", (), {"state": "Prepare", "execute": "true", "record_extruder_temp": 0})(),
+            "gcode_macro RESUME": type("Resume", (), {"execute": "true", "state": "normal"})(),
+            "gcode_macro RESUME_FIRST_LAYER": type("ResumeFirstLayer", (), {
+                "is_active": False,
+                "saved_speed": 100,
+                "saved_temp": 210,
+                "saved_fan_speed": 0.0,
+                "z_resume": 15.0,
+                "remaining_layers": 1
+            })(),
+            "fan_generic fan0": type("Fan", (), {"speed": 0.0})(),
+            "fan_generic fan1": type("Fan", (), {"speed": 0.0})(),
+            "fan_generic fan3": type("Fan", (), {"speed": 0.0})()
         }
     
+    def __contains__(self, item):
+        return item in self._dict_access
+
     def __getitem__(self, item):
         if item in self._dict_access:
             return self._dict_access[item]
@@ -511,6 +525,16 @@ def test_jinja2_and_runtime_rendering():
         "DRY_PETG": [{}],
         "DRY_PLA": [{}],
         "DRY_TPU": [{}],
+        "RESUME_FIRST_LAYER": [
+            {},
+            {"SPEED": "40"},
+            {"SPEED": "30", "TEMP_BOOST": "15"},
+            {"TEMP": "235"},
+            {"TEMP_BOOST": "10", "LAYERS": "2"},
+            {"SPEED": "50", "TEMP": "250", "LAYERS": "3"},
+        ],
+        "_SHOW_RESUME_PROMPT": [{}, {"TITLE": "Paused", "TEXT": "Choose option"}],
+        "_RESET_RECOVERY_LAYER": [{}],
     }
     
     total_macros_tested = 0
@@ -571,6 +595,14 @@ def test_jinja2_and_runtime_rendering():
                     ]
                 elif d_name == "_print_start_wait":
                     delayed_states = [{"state": "Heating"}, {"state": "Start"}]
+                elif d_name == "_RECOVERY_LAYER_WATCHDOG":
+                    delayed_states = [
+                        {"is_active": True, "cur_z": 15.0, "z_resume": 15.0, "remaining_layers": 1, "print_state": "printing"},
+                        {"is_active": True, "cur_z": 15.1, "z_resume": 15.0, "remaining_layers": 1, "print_state": "printing"},
+                        {"is_active": True, "cur_z": 15.1, "z_resume": 15.0, "remaining_layers": 2, "print_state": "printing"},
+                        {"is_active": True, "print_state": "paused"},
+                        {"is_active": False, "print_state": "printing"},
+                    ]
                 
                 for d_state in delayed_states:
                     if "is_loading" in d_state:
@@ -581,6 +613,16 @@ def test_jinja2_and_runtime_rendering():
                         mock_printer["gcode_macro DRY_FILAMENT"].remaining_time = d_state["remaining_time"]
                     if "state" in d_state:
                         mock_printer["gcode_macro START_PRINT"].state = d_state["state"]
+                    if "cur_z" in d_state:
+                        mock_printer.gcode_move.position.z = d_state["cur_z"]
+                    if "is_active" in d_state:
+                        mock_printer["gcode_macro RESUME_FIRST_LAYER"].is_active = d_state["is_active"]
+                    if "z_resume" in d_state:
+                        mock_printer["gcode_macro RESUME_FIRST_LAYER"].z_resume = d_state["z_resume"]
+                    if "remaining_layers" in d_state:
+                        mock_printer["gcode_macro RESUME_FIRST_LAYER"].remaining_layers = d_state["remaining_layers"]
+                    if "print_state" in d_state:
+                        mock_printer.print_stats.state = d_state["print_state"]
                     
                     context = {
                         "printer": mock_printer,
@@ -600,6 +642,10 @@ def test_jinja2_and_runtime_rendering():
                     mock_printer["gcode_macro DRY_FILAMENT"].is_drying = False
                     mock_printer["gcode_macro DRY_FILAMENT"].remaining_time = 0
                     mock_printer["gcode_macro START_PRINT"].state = "Prepare"
+                    mock_printer["gcode_macro RESUME_FIRST_LAYER"].is_active = False
+                    mock_printer["gcode_macro RESUME_FIRST_LAYER"].remaining_layers = 1
+                    mock_printer.print_stats.state = "standby"
+                    mock_printer.gcode_move.position.z = 15.0
 
     log_pass(f"All {total_macros_tested} macros and delayed gcodes passed Jinja2 AST validation and {total_renders} runtime test renders.")
 
@@ -635,6 +681,8 @@ def test_lcd_menu():
         "__main __filament __dryer __dry_tpu",
         "__main __filament __unload",
         "__main __filament __cold_pull",
+        "__main __filament __resume_first_layer",
+        "__main __filament __resume_normal",
     ]
     
     for r in required_menus:
@@ -779,6 +827,49 @@ def test_lcd_menu():
                 log_fail(f"Menu item [menu {s_menu}] enable did not evaluate to False when paused: '{res_paused}'")
         log_pass(f"Menu safety verified for [menu {s_menu}]: visible on standby, disabled while printing.")
 
+    # 9. Test Resume menu items enabled only when paused
+    resume_menus = [
+        "__main __filament __resume_first_layer",
+        "__main __filament __resume_normal"
+    ]
+    for r_menu in resume_menus:
+        enable_expr = menu_items[r_menu].get("enable")
+        if not enable_expr:
+            log_fail(f"Resume menu item [menu {r_menu}] missing 'enable:' condition!")
+        tpl = env.from_string(enable_expr)
+        
+        # Test paused state (must evaluate to True)
+        mock_printer.print_stats.state = "paused"
+        mock_printer.pause_resume.is_paused = True
+        res_paused = tpl.render({"printer": mock_printer}).strip().lower()
+        if res_paused != "true":
+            log_fail(f"Menu item [menu {r_menu}] not enabled when paused: '{res_paused}'")
+        
+        # Test standby state (must evaluate to False)
+        mock_printer.print_stats.state = "standby"
+        mock_printer.pause_resume.is_paused = False
+        res_standby = tpl.render({"printer": mock_printer}).strip().lower()
+        if res_standby != "false":
+            log_fail(f"Menu item [menu {r_menu}] not disabled on standby: '{res_standby}'")
+        
+        # Test printing state (must evaluate to False)
+        mock_printer.print_stats.state = "printing"
+        mock_printer.pause_resume.is_paused = False
+        res_printing = tpl.render({"printer": mock_printer}).strip().lower()
+        if res_printing != "false":
+            log_fail(f"Menu item [menu {r_menu}] not disabled when printing: '{res_printing}'")
+        
+        log_pass(f"Resume menu item verified enabled only when paused: [menu {r_menu}]")
+    
+    # Check that resume first layer calls RESUME_FIRST_LAYER and normal calls RESUME
+    gcode_rfl = menu_items["__main __filament __resume_first_layer"].get("gcode", "")
+    if "RESUME_FIRST_LAYER" not in gcode_rfl:
+        log_fail("Menu item [menu __main __filament __resume_first_layer] missing RESUME_FIRST_LAYER command")
+    gcode_norm = menu_items["__main __filament __resume_normal"].get("gcode", "")
+    if "RESUME" not in gcode_norm:
+        log_fail("Menu item [menu __main __filament __resume_normal] missing RESUME command")
+    log_pass("Resume LCD menu actions verified calling RESUME_FIRST_LAYER and RESUME.")
+
 def test_safe_temperature_bounds():
     print("\n--- Test Suite 7: Temperature Bounds & Hotend Limits ---")
     # Trianglelab CHCB-SV08 ceramic hotend operating range
@@ -906,6 +997,65 @@ def test_slicer_and_macro_safety():
         log_fail("LOAD_PLA missing parameter forwarding loop for custom TEMP overrides")
     log_pass("Load preset helper macros verified forwarding parameter overrides to LOAD_FILAMENT.")
 
+    # 13. RESUME_FIRST_LAYER recovery bonding engine
+    if "[gcode_macro RESUME_FIRST_LAYER]" not in smart_content:
+        log_fail("smart_filament.cfg missing [gcode_macro RESUME_FIRST_LAYER]")
+    rfl_idx = smart_content.find("[gcode_macro RESUME_FIRST_LAYER]")
+    rfl_body = smart_content[rfl_idx:smart_content.find("[delayed_gcode _RECOVERY_LAYER_WATCHDOG]")]
+    if "M107" not in rfl_body:
+        log_fail("RESUME_FIRST_LAYER missing M107 cooling fan shutoff")
+    if "M220 S{speed}" not in rfl_body:
+        log_fail("RESUME_FIRST_LAYER missing M220 speed factor override")
+    if "UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG" not in rfl_body:
+        log_fail("RESUME_FIRST_LAYER missing _RECOVERY_LAYER_WATCHDOG arming")
+    if "RESUME" not in rfl_body:
+        log_fail("RESUME_FIRST_LAYER missing call to RESUME")
+    log_pass("RESUME_FIRST_LAYER verified boosting temp, overriding speed, shutting off fan, and arming watchdog.")
+
+    # 14. Recovery layer watchdog layer-advance check and restoration
+    if "[delayed_gcode _RECOVERY_LAYER_WATCHDOG]" not in smart_content:
+        log_fail("smart_filament.cfg missing [delayed_gcode _RECOVERY_LAYER_WATCHDOG]")
+    wd_idx = smart_content.find("[delayed_gcode _RECOVERY_LAYER_WATCHDOG]")
+    wd_body = smart_content[wd_idx:smart_content.find("[gcode_macro _RESET_RECOVERY_LAYER]")]
+    if "0.05" not in wd_body:
+        log_fail("_RECOVERY_LAYER_WATCHDOG missing Z > Z_resume + 0.05mm advance detection")
+    if "M220 S100" not in wd_body:
+        log_fail("_RECOVERY_LAYER_WATCHDOG missing M220 S100 restoration")
+    if "M104 S{" not in wd_body:
+        log_fail("_RECOVERY_LAYER_WATCHDOG missing normal temperature restoration")
+    if "SET_FAN_SPEED FAN=fan0" not in wd_body:
+        log_fail("_RECOVERY_LAYER_WATCHDOG missing saved fan speed restoration")
+    log_pass("_RECOVERY_LAYER_WATCHDOG verified detecting layer advance and restoring normal print properties.")
+
+    # 15. Slicer M106 fan interception during active recovery
+    m106_idx = macro_content.find("[gcode_macro M106]")
+    m106_body = macro_content[m106_idx:macro_content.find("[gcode_macro M107]")]
+    if "RESUME_FIRST_LAYER" not in m106_body or "saved_fan_speed" not in m106_body:
+        log_fail("M106 missing active recovery layer interception and saved_fan_speed recording")
+    log_pass("M106 verified intercepting slicer part cooling commands during recovery layer.")
+
+    # 16. Recovery layer cleanup in CANCEL_PRINT, END_PRINT, and PRINT_END
+    cancel_idx = macro_content.find("[gcode_macro CANCEL_PRINT]")
+    cancel_body = macro_content[cancel_idx:macro_content.find("[gcode_macro PAUSE]")]
+    if "ID=_RECOVERY_LAYER_WATCHDOG DURATION=0" not in cancel_body:
+        log_fail("CANCEL_PRINT missing _RECOVERY_LAYER_WATCHDOG disarm")
+    if "ID=_RECOVERY_LAYER_WATCHDOG DURATION=0" not in macro_content[macro_content.find("[gcode_macro END_PRINT]"):cancel_idx]:
+        log_fail("END_PRINT missing _RECOVERY_LAYER_WATCHDOG disarm")
+    with open(os.path.join(CONFIG_DIR, "plr.cfg"), "r") as plrf:
+        plr_content = plrf.read()
+    if "ID=_RECOVERY_LAYER_WATCHDOG DURATION=0" not in plr_content or "is_active VALUE=False" not in plr_content:
+        log_fail("plr.cfg PRINT_END missing recovery watchdog disarm or is_active reset")
+    log_pass("CANCEL_PRINT, END_PRINT, and PRINT_END verified cleanly disarming recovery layer timers and resetting flags.")
+
+    # 17. Interactive Moonraker action prompts for runout and pause
+    with open(os.path.join(CONFIG_DIR, "printer.cfg"), "r") as pf:
+        printer_content = pf.read()
+    if "Resume (1st Layer Properties)" not in printer_content or "Standard Resume" not in printer_content:
+        log_fail("printer.cfg runout sensor missing interactive action prompt buttons")
+    if "Resume (1st Layer Properties)" not in macro_content or "Standard Resume" not in macro_content:
+        log_fail("Macro.cfg PAUSE sequence missing interactive action prompt buttons")
+    log_pass("Interactive action prompts verified in printer.cfg and Macro.cfg with recovery resume options.")
+
 def test_klipper_rawconfigparser_simulation():
     print("\n--- Test Suite 9: Exact Klipper RawConfigParser Inline-Comment Simulation ---")
     env = create_klipper_jinja_env()
@@ -913,6 +1063,7 @@ def test_klipper_rawconfigparser_simulation():
         os.path.join(CONFIG_DIR, "printer.cfg"),
         os.path.join(CONFIG_DIR, "Macro.cfg"),
         os.path.join(CONFIG_DIR, "smart_filament.cfg"),
+        os.path.join(CONFIG_DIR, "plr.cfg"),
     ]
     for cpath in cfg_files:
         cname = os.path.basename(cpath)
