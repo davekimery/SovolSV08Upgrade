@@ -22,6 +22,7 @@ import jinja2
 PROJECT_ROOT = os.path.abspath(os.path.dirname(__file__))
 CONFIG_DIR = os.path.join(PROJECT_ROOT, "config")
 ORIGINALS_DIR = os.path.join(PROJECT_ROOT, "originals", "config")
+DOCS_DIR = os.path.join(PROJECT_ROOT, "docs")
 
 # Expected SHA256 hashes of pristine originals/config/ files
 ORIGINALS_SHA256 = {
@@ -107,7 +108,7 @@ def test_include_architecture():
     includes = re.findall(r"^\[include\s+([^\]]+)\]", content, re.MULTILINE)
     print(f"  Found includes in printer.cfg: {includes}")
     
-    required_includes = ["Macro.cfg", "smart_filament.cfg"]
+    required_includes = ["Macro.cfg", "smart_filament.cfg", "lcd_12864.cfg"]
     for inc in required_includes:
         if inc not in includes:
             log_fail(f"Required include missing from config/printer.cfg: {inc}")
@@ -325,15 +326,23 @@ class MockPrinter:
         self.print_stats = type("PrintStats", (), {"state": "standby"})()
         self.gcode_move = type("GCodeMove", (), {"position": type("Pos", (), {"z": 15.0, "x": 100.0, "y": 100.0})()})()
         self.quad_gantry_level = type("QGL", (), {"applied": "true"})()
+        self.fan = type("Fan", (), {"speed": 0.0})()
+        self.bed_mesh = type("BedMesh", (), {
+            "profile_name": "default",
+            "mesh_min": (25.0, 25.0),
+            "mesh_max": (325.0, 315.0)
+        })()
         self.configfile = type("ConfigFile", (), {
             "settings": {
                 "extruder": type("ExtruderSettings", (), {
-                    "min_extrude_temp": 150.0,
-                    "max_temp": 350.0
+                    "min_extrude_temp": 170.0,
+                    "max_temp": 360.0
                 })()
             }
         })()
         self._dict_access = {
+            "fan": self.fan,
+            "bed_mesh": self.bed_mesh,
             "filament_motion_sensor btt_sfs": type("Sensor", (), {"enabled": True, "filament_detected": True})(),
             "gcode_macro _global_var": type("GlobalVar", (), {
                 "bed_mesh_calibrate_target_temp": 65,
@@ -341,7 +350,9 @@ class MockPrinter:
                 "z_maximum_lifting_distance": 345,
                 "pause_park": type("Park", (), {"x": 0.0, "y": 0.0, "z": 10.0, "e": 1.0})(),
                 "cancel_park": type("Park", (), {"x": 0.0, "y": 350.0, "z": 10.0, "e": 1.0})(),
-                "pause_resume_travel_speed": 150
+                "pause_resume_travel_speed": 150,
+                "hdmi_audio_beep": True,
+                "plr_enabled": False
             })(),
             "gcode_macro _FILAMENT_VARS": type("FilamentVars", (), {
                 "materials": {
@@ -354,6 +365,22 @@ class MockPrinter:
                     "PC": {"load": 280, "print": 280, "cold_pull": 150}
                 }
             })(),
+            "gcode_macro _BRUSH_VARS": type("BrushVars", (), {
+                "brush_x_start": 315.0,
+                "brush_x_end": 348.0,
+                "brush_y": 358.0,
+                "brush_y_depth": 3.0,
+                "brush_strokes": 6,
+                "brush_speed": 18000,
+                "touch_max_temp": 150
+            })(),
+            "gcode_macro CALIBRATE_BRUSH_POS": type("CalibrateBrushPos", (), {})(),
+            "gcode_macro AFC_BRUSH": type("AfcBrush", (), {})(),
+            "gcode_macro LINE_PURGE": type("LinePurge", (), {})(),
+            "gcode_macro BEEP": type("Beep", (), {})(),
+            "gcode_macro TUNE_SENSORLESS_HOMING": type("TuneSensorlessHoming", (), {})(),
+            "gcode_macro SHAPER_CALIBRATE_XY": type("ShaperCalibrateXY", (), {})(),
+            "gcode_macro MEASURE_GANTRY_RESONANCE": type("MeasureGantryResonance", (), {})(),
             "gcode_macro LOAD_FILAMENT": type("LoadFilament", (), {
                 "is_loading": False,
                 "loading_status": "",
@@ -476,7 +503,35 @@ def test_jinja2_and_runtime_rendering():
             {},
             {"TEMP": "210"},
             {"TEMP": "320"},
+            {"MODE": "full"},
+            {"MODE": "touch_prep"},
+            {"MODE": "wipe_only"},
+            {"FORCE": "1"},
         ],
+        "_BRUSH_VARS": [{}],
+        "CALIBRATE_BRUSH_POS": [
+            {},
+            {"MOVE": "START"},
+            {"MOVE": "END"},
+            {"MOVE": "MID"},
+            {"TEST": "1"},
+            {"CLOSE": "1"},
+        ],
+        "AFC_BRUSH": [
+            {},
+            {"MODE": "touch_prep"},
+            {"MODE": "wipe_only"},
+            {"FORCE": "1"},
+        ],
+        "LINE_PURGE": [{}],
+        "TUNE_SENSORLESS_HOMING": [
+            {},
+            {"AXIS": "X", "SG4_THRS": "75"},
+            {"AXIS": "Y", "SG4_THRS": "80"},
+            {"AXIS": "XY"},
+        ],
+        "SHAPER_CALIBRATE_XY": [{}],
+        "MEASURE_GANTRY_RESONANCE": [{}],
         "START_PRINT": [
             {},
             {"EXTRUDER": "210", "BED": "60"},
@@ -500,6 +555,8 @@ def test_jinja2_and_runtime_rendering():
             {"COUNT": "1", "DUR": "100"},
             {"COUNT": "2", "DUR": "150"},
             {"COUNT": "3", "DUR": "120"},
+            {"HDMI": "1"},
+            {"HDMI": "0"},
         ],
         "PURGE_MORE": [{}],
         "LOAD_DONE": [{}],
@@ -872,9 +929,9 @@ def test_lcd_menu():
 
 def test_safe_temperature_bounds():
     print("\n--- Test Suite 7: Temperature Bounds & Hotend Limits ---")
-    # Trianglelab CHCB-SV08 ceramic hotend operating range
-    MIN_HOTEND_SAFE = 150
-    MAX_HOTEND_SAFE = 350
+    # Phaetus Rapido X PT1000 hotend operating range
+    MIN_HOTEND_SAFE = 170
+    MAX_HOTEND_SAFE = 360
     
     presets = {
         "PLA":       {"load": 210, "print": 210, "cold_pull": 90},
@@ -900,9 +957,9 @@ def test_safe_temperature_bounds():
         
         log_pass(f"Preset {mat:10s} verified: Load {load_t}C, Print {print_t}C, Cold Pull {pull_t}C (all within safe bounds)")
     
-    # Test CLEAN_NOZZLE formula across temperature range (150C - 350C)
+    # Test CLEAN_NOZZLE formula across temperature range (150C - 360C)
     print("  Testing CLEAN_NOZZLE dynamic scrub temperature clamping...")
-    for test_t in [150, 180, 210, 240, 260, 290, 320, 350]:
+    for test_t in [150, 180, 210, 240, 260, 290, 320, 350, 360]:
         scrub = min(max(int(test_t * 0.75), 200), 350)
         if scrub < 200:
             log_fail(f"Scrub temp {scrub}C below minimum safe clamp 200C for input temp {test_t}C")
@@ -926,10 +983,19 @@ def test_slicer_and_macro_safety():
         log_fail("CLEAN_NOZZLE missing safety guard against execution during active/paused prints")
     log_pass("CLEAN_NOZZLE verified protected against accidental execution while printing or paused.")
 
-    # 2. CLEAN_NOZZLE decoupled safe transit
-    if "G1 X348 Y0 F9000" not in macro_content or "G1 Z0.3 F300" not in macro_content:
-        log_fail("CLEAN_NOZZLE missing decoupled XY then Z safe transit move")
-    log_pass("CLEAN_NOZZLE verified using safe decoupled transit (XY travel precedes Z descent).")
+    # 2. CLEAN_NOZZLE gantry-plane wiping and safe clearance
+    clean_idx = macro_content.find("[gcode_macro CLEAN_NOZZLE]")
+    clean_body = macro_content[clean_idx:macro_content.find("[gcode_macro AFC_BRUSH]")]
+    if "G1 X{brush_x_start} Y{brush_y} F9000" not in clean_body:
+        log_fail("CLEAN_NOZZLE missing gantry-plane transit to brush entrance")
+    if "[brush.brush_x_end|default(348.0)|float, 348.0]|min" not in clean_body:
+        log_fail("CLEAN_NOZZLE missing X <= 348.0mm travel clamp")
+    if "G1 Z5 F600" not in clean_body:
+        log_fail("CLEAN_NOZZLE missing safe 5mm Z clearance lift")
+    clean_active_cmds = [line.strip() for line in clean_body.splitlines() if line.strip() and not line.strip().startswith(("#", "//"))]
+    if any("G1 Z0.3" in line or "G1 Z0.2" in line for line in clean_active_cmds):
+        log_fail("CLEAN_NOZZLE must not descend to bed Z level on gantry-mounted brush")
+    log_pass("CLEAN_NOZZLE verified using gantry-plane wiping (X<=348mm clamp, safe Z lift, no bed descent).")
 
     # 3. START_PRINT universal slicer parameters
     slicer_params = ["HOTEND", "NOZZLE", "EXTRUDER_TEMP", "BED_TEMP", "HEATER_BED", "FILAMENT", "FILAMENT_TYPE"]
@@ -1056,6 +1122,34 @@ def test_slicer_and_macro_safety():
         log_fail("Macro.cfg PAUSE sequence missing interactive action prompt buttons")
     log_pass("Interactive action prompts verified in printer.cfg and Macro.cfg with recovery resume options.")
 
+    # 18. Dual-path audio output in BEEP macro
+    beep_idx = macro_content.find("[gcode_macro BEEP]")
+    beep_body = macro_content[beep_idx:macro_content.find("[gcode_macro mainled_on]")]
+    if "RUN_SHELL_COMMAND CMD=hdmi_beep" not in beep_body or "SET_PIN PIN=beeper" not in beep_body:
+        log_fail("BEEP macro missing dual-path audio execution (hdmi_beep + beeper)")
+    log_pass("BEEP verified implementing dual-path audio (HDMI chime + EXP1_1 buzzer).")
+
+    # 19. Synchronous linear START_PRINT sequence
+    sp_idx = macro_content.find("[gcode_macro START_PRINT]")
+    sp_body = macro_content[sp_idx:macro_content.find("[gcode_macro LINE_PURGE]")]
+    if "CLEAN_NOZZLE MODE=touch_prep" not in sp_body or "CLEAN_NOZZLE MODE=wipe_only" not in sp_body:
+        log_fail("START_PRINT missing two-stage CLEAN_NOZZLE scrub (touch_prep + wipe_only)")
+    if "BED_MESH_CALIBRATE ADAPTIVE=1" not in sp_body or "LINE_PURGE" not in sp_body:
+        log_fail("START_PRINT missing ADAPTIVE=1 mesh calibration or LINE_PURGE")
+    log_pass("START_PRINT verified executing synchronous linear commissioning sequence.")
+
+    # 20. LINE_PURGE adaptive bounds and dual-pass extrusion
+    lp_idx = macro_content.find("[gcode_macro LINE_PURGE]")
+    lp_body = macro_content[lp_idx:macro_content.find("[gcode_macro END_PRINT]")]
+    if "min_extrude_temp" not in lp_body or "printer.bed_mesh.mesh_min" not in lp_body:
+        log_fail("LINE_PURGE missing min_extrude_temp check or adaptive bed_mesh coordinate resolution")
+    log_pass("LINE_PURGE verified adaptive priming with min_extrude_temp guard.")
+
+    # 21. Native [fan] integration and fan3 chamber isolation
+    if "M106_BASE S{s_val}" not in m106_body or "M107_BASE" not in macro_content[macro_content.find("[gcode_macro M107]"):macro_content.find("[gcode_macro M600]")]:
+        log_fail("M106/M107 missing M106_BASE/M107_BASE native fan routing")
+    log_pass("Native [fan] integration verified with M106_BASE/M107_BASE routing.")
+
 def test_klipper_rawconfigparser_simulation():
     print("\n--- Test Suite 9: Exact Klipper RawConfigParser Inline-Comment Simulation ---")
     env = create_klipper_jinja_env()
@@ -1136,6 +1230,200 @@ def test_bed_dryer_parameters():
         log_fail("DRY_FILAMENT must reject execution when print is paused")
     log_pass("DRY_FILAMENT verified rejecting execution during active or paused print states.")
 
+def test_klipperscreen_configuration():
+    print("\n--- Test Suite 11: BTT HDMI5 V1.2 KlipperScreen Configuration ---")
+    ks_path = os.path.join(CONFIG_DIR, "KlipperScreen.conf")
+    if not os.path.exists(ks_path):
+        log_fail("config/KlipperScreen.conf does not exist")
+    
+    parser = configparser.RawConfigParser(strict=False)
+    with open(ks_path, "r", encoding="utf-8") as f:
+        parser.read_file(f)
+    
+    # 1. Main settings & theme
+    if not parser.has_section("main"):
+        log_fail("KlipperScreen.conf missing [main] section")
+    theme = parser.get("main", "theme", fallback="")
+    if theme != "material-dark":
+        log_fail(f"Expected theme 'material-dark', got '{theme}'")
+    use_dpms = parser.getboolean("main", "use_dpms", fallback=False)
+    if not use_dpms:
+        log_fail("KlipperScreen.conf should have use_dpms enabled for display power saving")
+    confirm_estop = parser.getboolean("main", "confirm_estop", fallback=False)
+    if not confirm_estop:
+        log_fail("KlipperScreen.conf should have confirm_estop: True for safety")
+    font_size = parser.get("main", "font_size", fallback="")
+    if font_size != "medium":
+        log_fail(f"Expected font_size 'medium', got '{font_size}'")
+    log_pass("KlipperScreen.conf [main] settings verified (material-dark theme, DPMS, e-stop confirmation).")
+
+    # 2. Printer instance settings
+    printer_sec = "printer Sovol SV08"
+    if not parser.has_section(printer_sec):
+        log_fail(f"KlipperScreen.conf missing [{printer_sec}] section")
+    z_babystep = parser.get(printer_sec, "z_babystep_values", fallback="")
+    if "0.005" not in z_babystep:
+        log_fail(f"z_babystep_values must include 0.005mm (5-micron) increment for Cartographer Touch: {z_babystep}")
+    titlebar = parser.get(printer_sec, "titlebar_items", fallback="")
+    if "Toolhead_MCU" not in titlebar or "Cartographer_MCU" not in titlebar:
+        log_fail(f"titlebar_items must monitor Toolhead_MCU and Cartographer_MCU: {titlebar}")
+    log_pass("KlipperScreen printer instance verified (5-micron Cartographer babystepping, MCU telemetry).")
+
+    # 3. Preheat presets (8 verified)
+    preheat_presets = {
+        "PLA": {"ext": 210, "bed": 60, "mat": "PLA"},
+        "PETG": {"ext": 240, "bed": 75, "mat": "PETG"},
+        "ABS": {"ext": 260, "bed": 100, "mat": "ABS"},
+        "TPU": {"ext": 220, "bed": 50, "mat": "TPU"},
+        "PC": {"ext": 280, "bed": 100, "mat": "PC"},
+        "PET-CF": {"ext": 285, "bed": 80, "mat": "PET-CF"},
+        "PA-CF": {"ext": 290, "bed": 100, "mat": "PA612-CF"},
+        "Cooldown": {"ext": 0, "bed": 0, "mat": None},
+    }
+    for name, p_data in preheat_presets.items():
+        sec = f"preheat {name}"
+        if not parser.has_section(sec):
+            log_fail(f"Missing preheat preset [{sec}] in KlipperScreen.conf")
+        ext = parser.getint(sec, "extruder", fallback=-1)
+        bed = parser.getint(sec, "heater_bed", fallback=-1)
+        if ext != p_data["ext"] or bed != p_data["bed"]:
+            log_fail(f"Preset [{sec}] temperature mismatch: expected ext={p_data['ext']}, bed={p_data['bed']}, got ext={ext}, bed={bed}")
+        if p_data["mat"]:
+            gcode = parser.get(sec, "gcode", fallback="")
+            if f"SET_FILAMENT_PROFILE MATERIAL={p_data['mat']}" not in gcode:
+                log_fail(f"Preset [{sec}] gcode must invoke SET_FILAMENT_PROFILE MATERIAL={p_data['mat']}, got: {gcode}")
+        log_pass(f"KlipperScreen preheat preset verified: [{sec}] (ext={ext}C, bed={bed}C)")
+
+    # 4. Custom menu hierarchies (6 hierarchies verified)
+    required_menus = [
+        "menu __main smart_filament",
+        "menu __main bed_dryer",
+        "menu __main nozzle_scrub",
+        "menu __main sv08_calibration",
+        "menu __main print_recovery",
+        "menu __main chamber_control",
+    ]
+    for m in required_menus:
+        if not parser.has_section(m):
+            log_fail(f"Missing custom menu hierarchy [{m}] in KlipperScreen.conf")
+        log_pass(f"Custom menu hierarchy verified: [{m}]")
+
+def test_modular_lcd_and_audio_decoupling():
+    print("\n--- Test Suite 12: Modular 12864 LCD & Audio Routing Decoupling ---")
+    lcd_cfg_path = os.path.join(CONFIG_DIR, "lcd_12864.cfg")
+    printer_cfg_path = os.path.join(CONFIG_DIR, "printer.cfg")
+    macro_cfg_path = os.path.join(CONFIG_DIR, "Macro.cfg")
+
+    if not os.path.exists(lcd_cfg_path):
+        log_fail("config/lcd_12864.cfg does not exist")
+    
+    with open(lcd_cfg_path, "r", encoding="utf-8") as f:
+        lcd_content = f.read()
+    
+    # 1. lcd_12864.cfg contains [display] and [neopixel Screen_Colour]
+    if "[display]" not in lcd_content:
+        log_fail("config/lcd_12864.cfg missing [display] section")
+    if "lcd_type: uc1701" not in lcd_content:
+        log_fail("config/lcd_12864.cfg missing lcd_type: uc1701 definition")
+    if "[neopixel Screen_Colour]" not in lcd_content:
+        log_fail("config/lcd_12864.cfg missing [neopixel Screen_Colour] section")
+    log_pass("config/lcd_12864.cfg verified containing modular [display] and [neopixel Screen_Colour].")
+
+    # 2. printer.cfg includes lcd_12864.cfg
+    with open(printer_cfg_path, "r", encoding="utf-8") as f:
+        printer_content = f.read()
+    if "[include lcd_12864.cfg]" not in printer_content:
+        log_fail("config/printer.cfg missing [include lcd_12864.cfg]")
+    log_pass("config/printer.cfg verified including modular lcd_12864.cfg.")
+
+    # 3. [output_pin beeper] on EXP1_1 remains defined in printer.cfg
+    if "[output_pin beeper]" not in printer_content:
+        log_fail("config/printer.cfg missing [output_pin beeper] definition")
+    if "pin: EXP1_1" not in printer_content:
+        log_fail("config/printer.cfg [output_pin beeper] must be assigned to pin EXP1_1")
+    log_pass("Physical buzzer [output_pin beeper] on pin EXP1_1 verified preserved in printer.cfg.")
+
+    # 4. Dual-path BEEP macro and hdmi_beep shell command
+    with open(macro_cfg_path, "r", encoding="utf-8") as f:
+        macro_content = f.read()
+    if "[gcode_macro BEEP]" not in macro_content:
+        log_fail("config/Macro.cfg missing [gcode_macro BEEP]")
+    if "SET_PIN PIN=beeper" not in macro_content:
+        log_fail("config/Macro.cfg BEEP macro missing SET_PIN PIN=beeper output")
+    if "RUN_SHELL_COMMAND CMD=hdmi_beep" not in macro_content:
+        log_fail("config/Macro.cfg BEEP macro missing RUN_SHELL_COMMAND CMD=hdmi_beep output")
+    if "[gcode_shell_command hdmi_beep]" not in macro_content:
+        log_fail("config/Macro.cfg missing [gcode_shell_command hdmi_beep] section")
+    log_pass("Dual-path audio routing verified in Macro.cfg (beeper pin + hdmi_beep shell command).")
+
+def test_master_commissioning_guide_completeness():
+    print("\n--- Test Suite 13: Master Commissioning Documentation Validation ---")
+    doc_path = os.path.join(DOCS_DIR, "sovol_sv08_mainline_klipper_rapidburner_carto4_commissioning_guide.md")
+    if not os.path.exists(doc_path):
+        log_fail(f"Commissioning guide does not exist: {doc_path}")
+    
+    file_size = os.path.getsize(doc_path)
+    if file_size < 50000:
+        log_fail(f"Commissioning guide unexpectedly small ({file_size} bytes, expected >50KB)")
+    
+    with open(doc_path, "r", encoding="utf-8") as f:
+        doc_content = f.read()
+    
+    # 1. Core parts and ASCII architecture diagram
+    required_parts = [
+        "Part 1: macOS Host eMMC Flashing & Headless Provisioning",
+        "Part 2: Multi-MCU Firmware Compilation & Flashing Sequences",
+        "Part 3: CAN Bus Infrastructure & Electrical Safety",
+        "Part 4: Display, Audio & Hardware Decoupling",
+        "Part 5: Armored Turtle `AT_Brush` Gantry Mounting & Clearance",
+        "Part 6: Comprehensive 9-Phase Commissioning Sequence",
+        "Part 7: Slicer Integration & Troubleshooting Diagnostics",
+    ]
+    for part in required_parts:
+        if part not in doc_content:
+            log_fail(f"Commissioning guide missing core chapter: '{part}'")
+    if "macOS Flashing Workstation" not in doc_content or "120Ω || 120Ω = 60 Ohms" not in doc_content:
+        log_fail("Commissioning guide missing complete ASCII system architecture diagram")
+    log_pass("Commissioning guide verified containing all 7 core parts and ASCII architecture diagram.")
+
+    # 2. macOS host BalenaEtcher block flashing
+    if "BalenaEtcher" not in doc_content or "rdisk" not in doc_content or ".img.xz" not in doc_content:
+        log_fail("Commissioning guide missing macOS BalenaEtcher block flashing documentation")
+    log_pass("macOS host BalenaEtcher block flashing verified documented without Windows dependency.")
+
+    # 3. Multi-MCU compilation matrix with 28KiB bootloader
+    if "STM32F103" not in doc_content or "28KiB" not in doc_content:
+        log_fail("Commissioning guide missing STM32F103 28KiB bootloader specification")
+    if "STM32G0B1" not in doc_content or "Candlelight" not in doc_content:
+        log_fail("Commissioning guide missing BTT U2C / EBB36 STM32G0B1 firmware specifications")
+    if "STM32F042" not in doc_content and "RP2040" not in doc_content:
+        log_fail("Commissioning guide missing Cartographer V4 MCU firmware specifications")
+    log_pass("Multi-MCU compilation matrix verified (Mainboard 28KiB bootloader, U2C, EBB36, Cartographer).")
+
+    # 4. CAN bus electrical calculations and termination math
+    if "120Ω || 120Ω = 60 Ohms" not in doc_content and "60 Ohms" not in doc_content:
+        log_fail("Commissioning guide missing 120 || 120 = 60 Ohm CAN bus termination calculation")
+    if "txqueuelen 1024" not in doc_content:
+        log_fail("Commissioning guide missing txqueuelen 1024 buffer configuration")
+    if "ISO 11898-2" not in doc_content:
+        log_fail("Commissioning guide missing ISO 11898-2 differential noise rejection documentation")
+    if "120W" not in doc_content or "5.0A" not in doc_content:
+        log_fail("Commissioning guide missing 120W / 5.0A Rapido X electrical heating avoidance documentation")
+    log_pass("CAN bus electrical calculations and 60-ohm termination protocol verified.")
+
+    # 5. Physical removal of PE12 bed switch and X <= 348.0mm brush clearance
+    if "PE12" not in doc_content or "348" not in doc_content:
+        log_fail("Commissioning guide missing PE12 bed switch removal or X <= 348.0mm brush clearance")
+    log_pass("PE12 bed switch removal and X <= 348.0mm brush clearance verified documented.")
+
+    # 6. Complete 9-phase commissioning pipeline and OrcaSlicer START_PRINT
+    for phase_num in range(1, 10):
+        if f"Phase {phase_num}:" not in doc_content:
+            log_fail(f"Commissioning guide missing Phase {phase_num} in commissioning pipeline")
+    if "START_PRINT" not in doc_content:
+        log_fail("Commissioning guide missing OrcaSlicer START_PRINT integration")
+    log_pass("Complete 9-phase commissioning sequence and slicer integration verified.")
+
 def main():
     print("=" * 70)
     print("SOVOL SV08 SMART FILAMENT UPGRADE - AUTOMATED VERIFICATION SUITE")
@@ -1151,8 +1439,11 @@ def main():
         test_slicer_and_macro_safety()
         test_klipper_rawconfigparser_simulation()
         test_bed_dryer_parameters()
+        test_klipperscreen_configuration()
+        test_modular_lcd_and_audio_decoupling()
+        test_master_commissioning_guide_completeness()
         print("\n" + "=" * 70)
-        print("ALL 10 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
+        print("ALL 13 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
         print("=" * 70)
         return 0
     except TestFailure as e:

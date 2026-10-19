@@ -33,7 +33,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.menu_items = extract_menu_items(os.path.join(CONFIG_DIR, "smart_filament.cfg"))
         self.printer = MockPrinter()
 
-    def render_macro(self, macro_dict, name, params=None, state="Prepare", printing_state="standby", ext_temp=210.0, ext_target=None, resume_state=None, homed_axes="xyz", z_pos=15.0, is_loading=False, loading_status="", load_mat="PLA", print_temp=210, load_target=210, is_drying=False, dry_mat="", bed_temp=0, rem_time=0, is_recovery=False, recovery_saved_speed=100, recovery_saved_temp=210, recovery_saved_fan=0.0, recovery_z_resume=0.0, recovery_layers=1, record_ext_temp=0, fan0_speed=0.0, fan1_speed=0.0, fan3_speed=0.0, is_paused=False, filament_detected=True):
+    def render_macro(self, macro_dict, name, params=None, state="Prepare", printing_state="standby", ext_temp=210.0, ext_target=None, resume_state=None, homed_axes="xyz", z_pos=15.0, is_loading=False, loading_status="", load_mat="PLA", print_temp=210, load_target=210, is_drying=False, dry_mat="", bed_temp=0, rem_time=0, is_recovery=False, recovery_saved_speed=100, recovery_saved_temp=210, recovery_saved_fan=0.0, recovery_z_resume=0.0, recovery_layers=1, record_ext_temp=0, fan0_speed=0.0, fan1_speed=0.0, fan3_speed=0.0, is_paused=False, filament_detected=True, fan_speed=0.0):
         if params is None:
             params = {}
         gcode = macro_dict[name]
@@ -66,6 +66,12 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.printer._dict_access["fan_generic fan0"].speed = fan0_speed
         self.printer._dict_access["fan_generic fan1"].speed = fan1_speed
         self.printer._dict_access["fan_generic fan3"].speed = fan3_speed
+        if fan0_speed > 0.0 and fan_speed == 0.0:
+            fan_speed = fan0_speed
+        if hasattr(self.printer, "fan"):
+            self.printer.fan.speed = fan_speed
+        if "fan" in self.printer._dict_access:
+            self.printer._dict_access["fan"].speed = fan_speed
 
         if ext_target is not None:
             self.printer.extruder.target = ext_target
@@ -136,9 +142,12 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertIn("BEEP COUNT=2 DUR=150", out)
         sensor_disable_idx = out.find("SET_FILAMENT_SENSOR SENSOR=btt_sfs ENABLE=0")
         self.assertNotEqual(sensor_disable_idx, -1)
-        extrude_idx = out.find("G1 E30 F180")
-        self.assertNotEqual(extrude_idx, -1)
-        self.assertGreater(extrude_idx, sensor_disable_idx)
+        extrude_stage1 = out.find("G1 E30 F300")
+        extrude_stage2 = out.find("G1 E20 F250")
+        self.assertNotEqual(extrude_stage1, -1, "LOAD_FILAMENT must perform stage 1 extrusion (30mm at F300)")
+        self.assertNotEqual(extrude_stage2, -1, "LOAD_FILAMENT must perform stage 2 extrusion (20mm at F250)")
+        self.assertGreater(extrude_stage1, sensor_disable_idx, "Extrusion must occur AFTER sensor is disabled")
+        self.assertGreater(extrude_stage2, extrude_stage1, "Stage 2 extrusion must follow Stage 1")
         # Step 3: Interactive Prompt, arms safety timeout and displays Moonraker prompts
         self.assertIn("UPDATE_DELAYED_GCODE ID=_LOAD_SAFETY_TIMEOUT DURATION=300", out)
         self.assertIn('RESPOND TYPE=command MSG="action:prompt_begin Filament Loading"', out)
@@ -200,9 +209,9 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertNotEqual(dwell, -1)
         self.assertGreater(dwell, rapid_retract)
         
-        # 6. Smooth retract 80mm
-        smooth_retract = out.find("G1 E-80 F1000")
-        self.assertNotEqual(smooth_retract, -1)
+        # 6. Smooth retract 90mm (clears Rapido X 79.2mm melt zone + Orbiter 2.5 gears)
+        smooth_retract = out.find("G1 E-90 F1200")
+        self.assertNotEqual(smooth_retract, -1, "UNLOAD_FILAMENT Step 4 must retract 90mm at F1200 for Rapido X + Orbiter 2.5")
         self.assertGreater(smooth_retract, dwell)
         
         # 7. Nozzle heater off
@@ -416,27 +425,27 @@ class TestFilamentLogicDeep(unittest.TestCase):
     # 10. Temperature Bounds Clamping & Unknown Material Handling
     # -------------------------------------------------------------
     def test_set_filament_profile_clamping_bounds(self):
-        # Min clamp: 100C -> clamped to 150C
+        # Min clamp: 100C -> clamped to 170C (Rapido X min_extrude_temp)
         out_low = self.render_macro(self.smart_macros, "SET_FILAMENT_PROFILE", {"TEMP": "100"})
-        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=150", out_low)
+        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=170", out_low)
 
-        # Max clamp: 500C -> clamped to 350C
+        # Max clamp: 500C -> clamped to 360C (Rapido X max_temp)
         out_high = self.render_macro(self.smart_macros, "SET_FILAMENT_PROFILE", {"TEMP": "500"})
-        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=350", out_high)
+        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=360", out_high)
 
     def test_load_and_unload_temperature_clamping(self):
-        # LOAD_FILAMENT TEMP=120 -> clamped to 150C
+        # LOAD_FILAMENT TEMP=120 -> clamped to 170C (Rapido X min_extrude_temp)
         load_out = self.render_macro(self.smart_macros, "LOAD_FILAMENT", {"TEMP": "120"})
-        self.assertIn("M109 S150", load_out)
+        self.assertIn("M109 S170", load_out)
 
-        # UNLOAD_FILAMENT TEMP=400 -> clamped to 350C
+        # UNLOAD_FILAMENT TEMP=400 -> clamped to 360C (Rapido X max_temp)
         unload_out = self.render_macro(self.smart_macros, "UNLOAD_FILAMENT", {"TEMP": "400"})
-        self.assertIn("M109 S350", unload_out)
+        self.assertIn("M109 S360", unload_out)
 
     def test_cold_pull_temperature_clamping(self):
-        # COLD_PULL TEMP=400 PULL_TEMP=30 -> melt clamped to 350C, pull clamped to 50C
+        # COLD_PULL TEMP=400 PULL_TEMP=30 -> melt clamped to 360C, pull clamped to 50C
         out = self.render_macro(self.smart_macros, "COLD_PULL", {"TEMP": "400", "PULL_TEMP": "30"})
-        self.assertIn("M109 S350", out)
+        self.assertIn("M109 S360", out)
         self.assertIn("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=51", out)
 
     def test_set_filament_profile_unknown_material(self):
@@ -467,41 +476,47 @@ class TestFilamentLogicDeep(unittest.TestCase):
         # CLEAN_NOZZLE must refuse to run to avoid crashing into the printed part!
         out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", state="Start", printing_state="printing")
         self.assertIn("CLEAN_NOZZLE cannot be run while print is active or paused", out)
-        self.assertNotIn("G1 X348", out)
-        self.assertNotIn("G28 Z0", out)
+        active_commands = [line.strip() for line in out.splitlines() if line.strip() and not line.strip().startswith(("#", "//"))]
+        self.assertFalse(any("G1 X" in cmd for cmd in active_commands), "No G1 X motion commands permitted when print is active")
+        self.assertFalse(any("G28 Z0" in cmd for cmd in active_commands), "No G28 Z0 command permitted when print is active")
 
     def test_clean_nozzle_rejected_when_paused(self):
         # When print is paused, CLEAN_NOZZLE must refuse to run
         out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", state="Start", printing_state="paused")
         self.assertIn("CLEAN_NOZZLE cannot be run while print is active or paused", out)
-        self.assertNotIn("G1 X348", out)
-        self.assertNotIn("G28 Z0", out)
+        active_commands = [line.strip() for line in out.splitlines() if line.strip() and not line.strip().startswith(("#", "//"))]
+        self.assertFalse(any("G1 X" in cmd for cmd in active_commands), "No G1 X motion commands permitted when paused")
+        self.assertFalse(any("G28 Z0" in cmd for cmd in active_commands), "No G28 Z0 command permitted when paused")
 
     def test_clean_nozzle_allowed_standby_and_prepare(self):
         # On standby or during Prepare phase (before printing begins), CLEAN_NOZZLE runs normally
         out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", state="Prepare", printing_state="standby")
-        self.assertIn("Clean nozzle", out)
-        self.assertIn("G28 Z0", out)
+        self.assertIn("Clean Nozzle Complete", out)
+        self.assertIn("G1 X315.0 Y358.0 F9000", out, "Must transit to brush start coordinate")
+        active_commands = [line.strip() for line in out.splitlines() if line.strip() and not line.strip().startswith(("#", "//"))]
+        self.assertFalse(any("G28 Z0" in cmd for cmd in active_commands), "Legacy bed switch G28 Z0 probe must NOT be present in executed commands")
 
     def test_clean_nozzle_before_homing_triggers_g28(self):
-        # When axes are not homed, CLEAN_NOZZLE executes G28 before moving
+        # When axes are not homed, CLEAN_NOZZLE executes G28 X Y before moving
         out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", homed_axes="")
-        self.assertIn("G28", out)
-        # Verify G28 occurs before the XY move to X348 Y0
-        g28_idx = out.find("G28")
-        move_idx = out.find("G1 X348 Y0")
+        self.assertIn("G28 X Y", out, "Must home XY when axes are not homed")
+        g28_idx = out.find("G28 X Y")
+        move_idx = out.find("G1 X315.0 Y358.0 F9000")
         self.assertNotEqual(g28_idx, -1)
         self.assertNotEqual(move_idx, -1)
-        self.assertLess(g28_idx, move_idx)
+        self.assertLess(g28_idx, move_idx, "G28 XY homing must execute BEFORE travel to brush")
 
     def test_clean_nozzle_safe_decoupled_transit(self):
-        # Ensure XY moves to X348 Y0 at safe height before descending Z to 0.3
-        out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE")
-        xy_idx = out.find("G1 X348 Y0 F9000")
-        z_idx = out.find("G1 Z0.3 F300")
-        self.assertNotEqual(xy_idx, -1)
-        self.assertNotEqual(z_idx, -1)
-        self.assertLess(xy_idx, z_idx, "XY travel move must occur BEFORE Z descent to prevent bed drag")
+        # Ensure AT_Brush gantry-plane wiping: XY moves to X315 Y358 at safe height and NEVER descends to Z0.3 bed level
+        out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", z_pos=3.0)
+        # When Z homed and < 5mm, it lifts to Z5 before XY travel
+        z_lift_idx = out.find("G1 Z5 F600")
+        xy_transit_idx = out.find("G1 X315.0 Y358.0 F9000")
+        self.assertNotEqual(z_lift_idx, -1, "Must lift Z to safe clearance (5mm) before XY travel if below 5mm")
+        self.assertNotEqual(xy_transit_idx, -1, "Must transit to brush entrance at X315 Y358")
+        self.assertLess(z_lift_idx, xy_transit_idx, "Z clearance lift must precede XY travel")
+        active_commands = [line.strip() for line in out.splitlines() if line.strip() and not line.strip().startswith(("#", "//"))]
+        self.assertFalse(any("G1 Z0.3" in cmd or "G1 Z0.2" in cmd for cmd in active_commands), "No bed descent permitted for gantry wiper")
 
     # -------------------------------------------------------------
     # 12. Slicer Flavor Compatibility & Generic Material Name Tests
@@ -580,7 +595,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
     # -------------------------------------------------------------
     def test_purge_more_execution_and_prompt(self):
         out = self.render_macro(self.smart_macros, "PURGE_MORE")
-        self.assertIn("G1 E25 F200", out, "PURGE_MORE must extrude 25mm at F200")
+        self.assertIn("G1 E25 F300", out, "PURGE_MORE must extrude 25mm at F300")
         self.assertIn("BEEP COUNT=1 DUR=100", out)
         self.assertIn("UPDATE_DELAYED_GCODE ID=_LOAD_SAFETY_TIMEOUT DURATION=300", out, "PURGE_MORE must reset safety timer")
         self.assertIn('RESPOND TYPE=command MSG="action:prompt_begin Filament Loading"', out)
@@ -595,8 +610,8 @@ class TestFilamentLogicDeep(unittest.TestCase):
 
     def test_load_done_standby_sequence(self):
         out = self.render_macro(self.smart_macros, "LOAD_DONE", load_mat="PLA", print_temp=210, is_loading=True)
-        # Anti-ooze 2mm retraction
-        self.assertIn("G1 E-2 F1800", out)
+        # Anti-ooze 2.5mm retraction
+        self.assertIn("G1 E-2.5 F2400", out, "LOAD_DONE must perform 2.5mm anti-ooze retraction at F2400")
         # Re-enables BTT SFS sensor
         self.assertIn("SET_FILAMENT_SENSOR SENSOR=btt_sfs ENABLE=1", out)
         # Saves profile
@@ -788,15 +803,16 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertNotIn("G1 Z250", out_paused)
 
     def test_purge_more_cold_reheats_nozzle(self):
-        # When nozzle is cold (< min_extrude_temp 150C), PURGE_MORE reheats to target temp before extruding
+        # When nozzle is cold (< min_extrude_temp 170C), PURGE_MORE reheats to target temp before extruding
         out_cold = self.render_macro(self.smart_macros, "PURGE_MORE", ext_temp=25.0, ext_target=0)
         self.assertIn("M109 S210", out_cold, "Must heat nozzle to target temp before purging if cold")
-        self.assertIn("G1 E25 F200", out_cold)
+        self.assertIn("G1 E25 F300", out_cold)
 
     def test_load_done_skips_retraction_when_cold(self):
-        # If nozzle is cold, LOAD_DONE must NOT emit G1 E-2 F1800 to prevent Klipper extrude below min temp crash
+        # If nozzle is cold, LOAD_DONE must NOT emit G1 E-2.5 F2400 to prevent Klipper extrude below min temp crash
         out_cold = self.render_macro(self.smart_macros, "LOAD_DONE", load_mat="PLA", print_temp=210, ext_temp=25.0, is_loading=True)
-        self.assertNotIn("G1 E-2 F1800", out_cold, "Must skip anti-ooze retraction if nozzle is cold")
+        self.assertNotIn("G1 E-2.5 F2400", out_cold, "Must skip anti-ooze retraction if nozzle is cold")
+        self.assertNotIn("G1 E-2 F1800", out_cold)
         self.assertIn("SET_FILAMENT_SENSOR SENSOR=btt_sfs ENABLE=1", out_cold)
         self.assertIn("is_loading VALUE=False", out_cold)
 
@@ -843,7 +859,8 @@ class TestFilamentLogicDeep(unittest.TestCase):
         out_printing = self.render_macro(self.smart_macros, "LOAD_DONE", is_loading=True, printing_state="printing")
         self.assertIn("Cannot execute LOAD_DONE while printing!", out_printing)
         self.assertNotIn("M104 S0", out_printing, "LOAD_DONE must not shut off heater while printing")
-        self.assertNotIn("G1 E-2 F1800", out_printing, "LOAD_DONE must not retract filament while printing")
+        self.assertNotIn("G1 E-2.5 F2400", out_printing, "LOAD_DONE must not retract filament while printing")
+        self.assertNotIn("G1 E-2 F1800", out_printing)
 
     def test_start_print_cancels_active_loading_state(self):
         # START_PRINT must cleanly cancel interactive loading state to prevent mid-print safety timeout
@@ -861,7 +878,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
         # When nozzle is below load target temp (e.g. PC at 280C, current 210C), PURGE_MORE must heat to 280C before extruding
         out = self.render_macro(self.smart_macros, "PURGE_MORE", ext_temp=210.0, ext_target=210, load_target=280)
         self.assertIn("M109 S280", out, "Must heat to 280C before extruding high-temp filament")
-        self.assertIn("G1 E25 F200", out)
+        self.assertIn("G1 E25 F300", out)
 
     def test_purge_more_restores_is_loading_and_loading_status(self):
         # PURGE_MORE must restore is_loading=True and loading_status='ready' for consistent state machine recovery
@@ -905,11 +922,11 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertIn("action:prompt_end", out)
 
     def test_purge_more_disables_sensor_before_extrusion(self):
-        # PURGE_MORE must disable btt_sfs sensor before commanding G1 E25 F200
+        # PURGE_MORE must disable btt_sfs sensor before commanding G1 E25 F300
         out = self.render_macro(self.smart_macros, "PURGE_MORE")
         self.assertIn("SET_FILAMENT_SENSOR SENSOR=btt_sfs ENABLE=0", out)
         sensor_idx = out.find("SET_FILAMENT_SENSOR SENSOR=btt_sfs ENABLE=0")
-        extrude_idx = out.find("G1 E25 F200")
+        extrude_idx = out.find("G1 E25 F300")
         self.assertNotEqual(sensor_idx, -1)
         self.assertNotEqual(extrude_idx, -1)
         self.assertLess(sensor_idx, extrude_idx, "Sensor must be disabled BEFORE extrusion move")
@@ -983,12 +1000,12 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertIn("M104 S235", out, "Should use saved slicer initial temp 235C")
 
     def test_resume_first_layer_temperature_clamping(self):
-        # Safe bounds clamping [150C, 350C]
+        # Safe bounds clamping [170C, 360C] for Rapido X
         out_high = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"TEMP": "400"}, ext_temp=210.0, ext_target=210)
-        self.assertIn("M104 S350", out_high, "Must clamp to max_temp 350C")
+        self.assertIn("M104 S360", out_high, "Must clamp to max_temp 360C")
 
         out_low = self.render_macro(self.smart_macros, "RESUME_FIRST_LAYER", {"TEMP": "100"}, ext_temp=210.0, ext_target=210)
-        self.assertIn("M104 S150", out_low, "Must clamp to min_extrude_temp 150C")
+        self.assertIn("M104 S170", out_low, "Must clamp to min_extrude_temp 170C")
 
     def test_resume_first_layer_layers_parameter(self):
         # LAYERS parameter sets remaining_layers
@@ -1333,6 +1350,90 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertIn("UPDATE_DELAYED_GCODE ID=_RECOVERY_LAYER_WATCHDOG DURATION=0", out_plr)
         self.assertIn("is_active VALUE=False", out_plr)
         self.assertIn("M220 S100", out_plr)
+
+    # -------------------------------------------------------------
+    # 26. Armored Turtle AT_Brush, Native Fan & Rapido X Unit Tests
+    # -------------------------------------------------------------
+    def test_clean_nozzle_touch_prep_mode(self):
+        # MODE=touch_prep heats to scrub temp, turns on fan M106 S255, cools to 150C, scrubs, and leaves heater at 150C (no M104 S0)
+        out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", {"MODE": "touch_prep", "TEMP": "260"})
+        self.assertIn("M109 S200", out, "Must heat to dynamic scrub temp (200C)")
+        self.assertIn("M106 S255", out, "Must turn on part cooling fan to accelerate cooling to 150C")
+        self.assertIn("M104 S150", out, "Must set nozzle target to touch_max_temp (150C)")
+        self.assertIn("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=150", out, "Must block until nozzle drops to <=150C")
+        self.assertIn("M107", out, "Must turn off cooling fan after touch prep")
+        self.assertIn("M117 Touch Prep Complete", out)
+        self.assertNotIn("M104 S0", out, "Touch prep must NOT turn off nozzle heater so it stays ready at <=150C")
+
+    def test_clean_nozzle_wipe_only_mode(self):
+        # MODE=wipe_only performs multi-axis wipes at print temp without changing heater targets
+        out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", {"MODE": "wipe_only"})
+        self.assertIn("M117 Wiping nozzle...", out)
+        self.assertIn("G1 X348.0", out, "Must scrub across silicone pad")
+        self.assertIn("G1 X315.0", out)
+        self.assertIn("M117 Wipe complete", out)
+        self.assertNotIn("TEMPERATURE_WAIT", out, "Wipe only mode must not wait for temperature changes")
+        self.assertNotIn("M109", out, "Wipe only mode must not command M109 heating")
+        self.assertNotIn("M104 S0", out, "Wipe only mode must not shut off heater")
+
+    def test_clean_nozzle_clamped_x_end(self):
+        # Toolhead X position must be clamped to 348.0mm even if brush_x_end config is set higher (355mm)
+        brush_vars = self.printer._dict_access.get("gcode_macro _BRUSH_VARS")
+        if brush_vars:
+            orig_end = brush_vars.brush_x_end
+            brush_vars.brush_x_end = 355.0
+            try:
+                out = self.render_macro(self.macro_macros, "CLEAN_NOZZLE", {"MODE": "wipe_only"})
+                self.assertIn("G1 X348.0", out, "X travel must be clamped to 348.0mm")
+                self.assertNotIn("G1 X355", out, "X travel must never exceed 348.0mm")
+            finally:
+                brush_vars.brush_x_end = orig_end
+
+    def test_afc_brush_alias(self):
+        # AFC_BRUSH must invoke CLEAN_NOZZLE with FORCE=1 and forward parameters
+        out = self.render_macro(self.macro_macros, "AFC_BRUSH", {"MODE": "wipe_only"})
+        self.assertIn("CLEAN_NOZZLE MODE=wipe_only FORCE=1", out)
+
+    def test_calibrate_brush_pos_interactive(self):
+        # CALIBRATE_BRUSH_POS provides interactive positioning moves and dialog dismissal
+        out_start = self.render_macro(self.macro_macros, "CALIBRATE_BRUSH_POS", {"MOVE": "START"})
+        self.assertIn("G1 X315.0 Y358.0 F6000", out_start)
+
+        out_end = self.render_macro(self.macro_macros, "CALIBRATE_BRUSH_POS", {"MOVE": "END"})
+        self.assertIn("G1 X348.0 Y358.0 F6000", out_end)
+
+        out_close = self.render_macro(self.macro_macros, "CALIBRATE_BRUSH_POS", {"CLOSE": "1"})
+        self.assertIn('RESPOND TYPE=command MSG="action:prompt_end"', out_close)
+
+    def test_native_fan_speed_capture_and_restore(self):
+        # PAUSE captures printer.fan.speed; RESUME restores it using M106_BASE
+        out_pause = self.render_macro(self.macro_macros, "PAUSE", fan0_speed=0.6, fan_speed=0.6)
+        self.assertIn("saved_fan_speed VALUE=0.6", out_pause, "PAUSE must capture active fan speed")
+
+        out_resume = self.render_macro(
+            self.macro_macros,
+            "RESUME",
+            is_recovery=False,
+            recovery_saved_temp=240,
+            recovery_saved_fan=0.6,
+            ext_target=240,
+            ext_temp=240
+        )
+        self.assertIn("M106_BASE S153", out_resume, "RESUME must restore captured fan speed via M106_BASE (0.6 * 255 = 153)")
+
+    def test_thermal_bounds_rapido_x(self):
+        # Rapido X PT1000 allows temperatures up to 360C and clamps above 360C
+        out_valid = self.render_macro(self.smart_macros, "SET_FILAMENT_PROFILE", {"MATERIAL": "PET-CF", "TEMP": "360"})
+        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=360", out_valid)
+
+        out_clamped = self.render_macro(self.smart_macros, "SET_FILAMENT_PROFILE", {"MATERIAL": "PET-CF", "TEMP": "375"})
+        self.assertIn("SAVE_VARIABLE VARIABLE=active_filament_temp VALUE=360", out_clamped, "Must clamp to 360C max temp")
+
+        out_load = self.render_macro(self.smart_macros, "LOAD_FILAMENT", {"MATERIAL": "PET-CF", "TEMP": "375"})
+        self.assertIn("M109 S360", out_load, "LOAD_FILAMENT must clamp requested temp to 360C")
+
+        out_unload = self.render_macro(self.smart_macros, "UNLOAD_FILAMENT", {"TEMP": "375"})
+        self.assertIn("M109 S360", out_unload, "UNLOAD_FILAMENT must clamp requested temp to 360C")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

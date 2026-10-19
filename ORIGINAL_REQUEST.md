@@ -177,3 +177,117 @@ Integrity mode: development
 - [ ] `test_filament_logic.py` passes all unit tests.
 - [ ] `originals/config/` remains 100% byte-identical.
 
+
+
+## Follow-up — 2026-10-18T21:05:03Z
+
+Consolidate the `Rapidburner` and `SovolSV08Upgrade` repositories into `/Users/davekimery/Code/SovolSV08Upgrade` and migrate the Sovol SV08 Klipper firmware configuration, macro suite, and engineering documentation from the stock Sovol Klipper fork to **Mainline Klipper**. Align all configurations, macros, and verification test suites with the upgraded hardware: **RapidBurner v8 toolhead** (120W Phaetus Rapido X PT1000, Mellow Orbiter 2.5 with LDO-36STH20-1004AHG, 0.8mm Bondtech BiMetallic CHT nozzle, BTT EBB36 CAN Gen2 via BTT U2C V2.1, 3-LED Stealthburner RGBW), **Cartographer V4** eddy-current probe (Survey/Touch mode), **Mad Mechatronic 2-piece CoreXY gantry rebuild** with **`klipper_tmc_autotune`**, the **Armored Turtle (`AT_Brush`) rear-right gantry-mounted silicone nozzle brush**, and the **BTT HDMI5 V1.2** KlipperScreen touchscreen display (including HDMI audio chime support).
+
+Working directory: `/Users/davekimery/Code/SovolSV08Upgrade`
+Integrity mode: development
+
+## Verification Resources
+
+- Existing automated verification harness: `/Users/davekimery/Code/SovolSV08Upgrade/verify_config.py` and `/Users/davekimery/Code/SovolSV08Upgrade/test_filament_logic.py`
+- Source hardware & engineering specs:
+  - `/Users/davekimery/Code/Rapidburner/Docs/sovol_sv08_rapido_x_ebb36_can_guide.md`
+  - `/Users/davekimery/Code/SovolSV08Upgrade/docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md`
+  - `/Users/davekimery/Code/SovolSV08Upgrade/docs/sovol_sv08_2wd_9mm_monolith_gantry_tmc_autotune_build_guide.md`
+  - `/Users/davekimery/Code/SovolSV08Upgrade/ORIGINAL_REQUEST.md`
+- Pristine baseline backup (must never be modified): `/Users/davekimery/Code/SovolSV08Upgrade/originals/config/`
+
+## Requirements
+
+### R1. Repository Consolidation & Multi-Agent Git Branch Workflow
+- Work on the active isolated git branch `agent/mainline-rapidburner-sync` in `/Users/davekimery/Code/SovolSV08Upgrade` (which has already been branched from `agent/resume-first-layer`). Do NOT switch to or modify `main` during subagent execution.
+- Consolidate all files from `/Users/davekimery/Code/Rapidburner` (`Docs/sovol_sv08_rapido_x_ebb36_can_guide.md`, `3D Files/`, and `Orca/`) into `/Users/davekimery/Code/SovolSV08Upgrade` (`docs/`, `3d_files/rapidburner/`, and `orca/`).
+- Keep `/Users/davekimery/Code/SovolSV08Upgrade/originals/config/` 100% byte-identical to its SHA-256 baseline.
+
+### R2. Mainline Klipper Hardware & Cartographer V4 Migration (`config/printer.cfg` & `config/moonraker.conf`)
+- Remove stock Sovol fork proprietary sections and deprecations from `config/printer.cfg`:
+  - Remove `[mcu extra_mcu]`, stock inductive `[probe]`, `[probe_pressure]` (`^!PE12`), and `[z_offset_calibration]`.
+  - Replace deprecated `max_accel_to_decel: 10000` in `[printer]` with `minimum_cruise_ratio: 0.5`.
+- Add Dual-CAN toolhead & probe MCU definitions (connected via **BTT U2C V2.1**):
+  - `[mcu can0]` (BTT EBB36 CAN Gen2 in CAN mode) and `[mcu scanner]` (Cartographer V4 CAN mode) with temperature sensors `[temperature_sensor Toolhead_MCU]` and `[temperature_sensor Cartographer_MCU]`.
+- Update `[extruder]` and `[tmc2209 extruder]` on `can0` for the **Mellow Orbiter 2.5 + 120W Phaetus Rapido X + 0.8mm CHT nozzle**:
+  - `step_pin: can0:PD0`, `dir_pin: !can0:PD1`, `enable_pin: !can0:PD2`, `rotation_distance: 4.637`, `nozzle_diameter: 0.800`, `heater_pin: can0:PB13`, `max_power: 0.95`, `sensor_type: PT1000`, `sensor_pin: can0:PA3`, `pullup_resistor: 2200`, `min_temp: 10`, `max_temp: 360`, `min_extrude_temp: 170`, `max_extrude_cross_section: 50.0`, `max_extrude_only_distance: 500.0`, `max_extrude_only_velocity: 120.0`.
+  - `[tmc2209 extruder]`: `uart_pin: can0:PA15`, `interpolate: false`, `run_current: 0.700`, `sense_resistor: 0.110`, `stealthchop_threshold: 0`.
+- Configure **Cartographer V4 (`[scanner]`)**, `[bed_mesh]`, `[quad_gantry_level]`, and `[stepper_z]`:
+  - `[scanner]`: `mcu: scanner`, `x_offset: 0.0`, `y_offset: 27.8`, `backlash_comp: 0.005`, `sensor: cartographer`, `sensor_alt: carto`, `mesh_runs: 2`, `mode: touch`, `scanner_touch_max_temp: 150`.
+  - `[stepper_z]`: `endstop_pin: probe:z_virtual_endstop`, `homing_retract_dist: 0` (mandatory for Cartographer), `position_max: 338.0`, `position_min: -5.0`.
+  - `[bed_mesh]`: `zero_reference_position: 175, 175`, `speed: 350`, `horizontal_move_z: 3`, `mesh_min: 25, 25`, `mesh_max: 325, 315`, `probe_count: 25, 25`, `algorithm: bicubic`.
+  - `[quad_gantry_level]`: `points` updated for the `(0, +27.8)` rear Cartographer mount (`50,25`, `50,275`, `300,275`, `300,25`), `speed: 350`, `horizontal_move_z: 5`, `retries: 5`, `retry_tolerance: 0.0075`, `max_adjust: 10`.
+- Configure **Dual Accelerometers** for Input Shaper:
+  - `[adxl345]` on `scanner:PA3` (`spi_bus: spi1`) and `[lis2dw]` on `can0:PB12` (`spi_software_sclk_pin: can0:PB10`, `spi_software_mosi_pin: can0:PB11`, `spi_software_miso_pin: can0:PB2`), with `[resonance_tester]` using `accel_chip: adxl345` at `175, 175, 20` (`min_freq: 5`, `max_freq: 133`).
+- Add Moonraker `[update_manager]` blocks in `config/moonraker.conf` for `klipper_tmc_autotune`, `cartographer` (`cartographer-klipper`), and `KlipperScreen`.
+
+### R3. `klipper_tmc_autotune` & Sensorless Homing Alignment
+- Add `[autotune_tmc]` blocks in `config/printer.cfg` for all 7 steppers:
+  - `stepper_x` and `stepper_y`: `motor: shengyang-42bygh2904-a-24nq1`, `tuning_goal: performance`, `sg4_thrs: 75` (with comments documenting drop-in switch to `ldo-42sth48-2504ah` / `2504ac`).
+  - `stepper_z`, `stepper_z1`, `stepper_z2`, `stepper_z3`: `motor: shengyang-42bygh1603-a-20dnt`, `tuning_goal: silent`.
+  - `extruder`: `motor: ldo-36sth20-1004ahg`, `tuning_goal: performance`.
+- Update `[stepper_x]` and `[stepper_y]` `homing_speed: 55` (must exceed `rotation_distance: 40` for StallGuard4 back-EMF with `klipper_tmc_autotune`).
+- Add a convenience macro `TUNE_SENSORLESS_HOMING [AXIS=X|Y] [SG4_THRS=<val>]` wrapping `AUTOTUNE_TMC` for live StallGuard4 tuning.
+
+### R4. Rear-Right Z-Datum Removal & Armored Turtle `AT_Brush` Two-Stage Smart Scrub
+- Implement a dedicated, configurable `[_BRUSH_VARS]` variable macro (`variable_brush_x_start: 315`, `variable_brush_x_end: 348`, `variable_brush_y: 358`, `variable_brush_y_depth: 3`, `variable_brush_strokes: 6`, `variable_brush_speed: 18000`, `variable_touch_max_temp: 150`) and an interactive `CALIBRATE_BRUSH_POS` helper macro that reports or saves current toolhead XY coordinates for the brush.
+- Upgrade `CLEAN_NOZZLE` (and alias `AFC_BRUSH`) for the **gantry-mounted** Armored Turtle `AT_Brush` with Bambu A1-style silicone wiper pad:
+  - Because the brush is mounted on the flying gantry 2020 extrusion, `CLEAN_NOZZLE` must **never** lower Z to the bed (`Z0.2` / `Z0.3` removed); it only requires X and Y to be homed (`xy` in `printer.toolhead.homed_axes`, or homes XY if not homed) and wipes at the current gantry Z plane (lifting Z slightly first only if Z is homed and $< 5\text{ mm}$).
+  - Cap right-side X travel at `X348` (instead of stock `X352`) to prevent contacting the Mad Mechatronic right XY joint cover.
+  - Support three operating modes via `MODE=<full|touch_prep|wipe_only>`:
+    1. `MODE=touch_prep` (used before `CARTOGRAPHER_TOUCH`): Heats nozzle to dynamic 75% scrub temp (clamped `[200, 350]°C`) at the brush entrance, scrubs across the silicone pad while blasting part cooling (`M106 S255`) and cooling down to $150^\circ\text{C}$, performs final bare-metal wipes at $150^\circ\text{C}$, and turns off the fan (`M107`) leaving the nozzle at $\le 150^\circ\text{C}$ ready for Cartographer Touch.
+    2. `MODE=wipe_only` (used after final heating in `START_PRINT`): Immediately performs fast multi-axis XY wipes across the silicone pad at current temperature without changing heater targets.
+    3. `MODE=full` (default for manual calls): Performs dynamic 75% hot scrub, cools to $150^\circ\text{C}$ with final wipes, and turns off heater (`M104 S0`) if idle.
+
+### R5. Macro Modernization Suite & BTT HDMI5 V1.2 Display/Audio Integration (`config/Macro.cfg`, `config/smart_filament.cfg`, `config/plr.cfg`, `config/KlipperScreen.conf`, `config/lcd_12864.cfg`)
+- **BTT HDMI5 V1.2 (`config/KlipperScreen.conf`), HDMI Audio Chimes & Modular Stock 12864 Display (`config/lcd_12864.cfg`):**
+  - Create a complete `config/KlipperScreen.conf` configured for the **BTT HDMI5 V1.2** touchscreen with preheat presets (`PLA`, `PETG`, `ABS`, `PET-CF`, `PA612-CF`, `PC`, `TPU`) and custom menu entries for the Smart Filament suite (`LOAD_*`, `PURGE_MORE`, `LOAD_DONE`, `UNLOAD_FILAMENT`, `COLD_PULL`, `DRY_FILAMENT`, `STOP_DRYER`), `CLEAN_NOZZLE` (`AT_Brush`), `CARTOGRAPHER_TOUCH`, and `RESUME_FIRST_LAYER`.
+  - Upgrade `[gcode_macro BEEP]` with dual-path audio output: it continues toggling `SET_PIN PIN=beeper` (`EXP1_1`) for backward/test compatibility AND triggers `[gcode_shell_command hdmi_beep]` (ALSA HDMI audio chime, controllable via `variable_hdmi_audio_beep: True` in `_global_var`) so removing the stock 12864 screen still routes audible chimes directly over HDMI to the BTT HDMI5 V1.2 speaker/audio output.
+  - Extract the stock 12864 `[display]` and `[neopixel Screen_Colour]` sections into `config/lcd_12864.cfg` (included in `printer.cfg` so all existing 12864 menu tests pass, and easily disabled with a single comment when removing the physical 12864 screen).
+- **Synchronous `START_PRINT` + Adaptive `LINE_PURGE`:**
+  - Replace Sovol's recursive `_print_start_wait` delayed_gcode loop with a clean, linear, synchronous `START_PRINT` sequence (`G28` $\rightarrow$ `CLEAN_NOZZLE MODE=touch_prep` $\rightarrow$ `QUAD_GANTRY_LEVEL` $\rightarrow$ `BED_MESH_CALIBRATE ADAPTIVE=1` $\rightarrow$ `CARTOGRAPHER_TOUCH` at $\le 150^\circ\text{C}$ $\rightarrow$ `M109` at brush $\rightarrow$ `CLEAN_NOZZLE MODE=wipe_only` $\rightarrow$ `LINE_PURGE`).
+- **Native `[fan]` & Stealthburner 3-LED RGBW Status Integration:**
+  - Replace Sovol's `[fan_generic fan0]` and `[fan_generic fan1]` with native `[fan]` (`pin: can0:PA0`).
+  - Update `M106`, `M107`, `PAUSE`, `RESUME`, `RESUME_FIRST_LAYER`, and `_RECOVERY_LAYER_WATCHDOG` to read/control `printer.fan.speed` (via `M106_BASE` / `M107_BASE`) for `P0`/default part cooling while preserving `SET_FAN_SPEED FAN=fan3` for `M106 P3` chamber exhaust.
+  - Define Stealthburner 3-LED RGBW status macros (`STATUS_OFF`, `STATUS_READY`, `STATUS_BUSY`, `STATUS_HEATING`, `STATUS_HOMING`, `STATUS_CLEANING`, `STATUS_LEVELING`, `STATUS_MESHING`, `STATUS_CALIBRATING_Z`, `STATUS_PRINTING`) and trigger them across print, homing, leveling, scrubbing, loading, and drying flows.
+- **Input Shaper & Resonance Calibration Macros:**
+  - Add `SHAPER_CALIBRATE_XY` and `MEASURE_GANTRY_RESONANCE` macros supporting both the primary Cartographer `adxl345` and secondary EBB36 `lis2dw`.
+- **Orbiter 2.5 + Rapido X Filament Tuning & Safe PLR Toggle:**
+  - Update `config/smart_filament.cfg` for the Rapido X + Orbiter 2.5 ($360^\circ\text{C}$ hardware max, $170^\circ\text{C}$ min extrude temp, updated 90mm gear-exit retract distance for the 79.2mm Rapido X melt path).
+  - In `config/plr.cfg`, guard shell commands behind a configurable `variable_plr_enabled: False` flag on `_global_var` so missing `/home/sovol/plr.sh` scripts on Mainline Klipper never throw errors.
+
+### R6. Comprehensive Master Flashing (macOS), Hardware & Commissioning Guide (`docs/`)
+- Create a unified master guide `docs/sovol_sv08_mainline_klipper_rapidburner_carto4_commissioning_guide.md` (and update `docs/SV08 Commissioning & Z-Offset Guide.md` and `docs/sovol_sv08_rapido_x_ebb36_can_guide.md`) covering all manual physical and flashing steps:
+  1. **macOS Host eMMC Flashing to Mainline Klipper:** Step-by-step instructions for flashing the SV08 eMMC module (or microSD) directly on a **Mac** using **BalenaEtcher** (no Windows PC needed), configuring Wi-Fi prior to first boot, and SSHing in from macOS Terminal.
+  2. **Flashing Every MCU Board (Mainboard STM32F103, BTT U2C V2.1, BTT EBB36 Gen2 STM32G0B1, and Cartographer V4):** Exact `make menuconfig`, Katapult, `dfu-util`, and `canbus_query.py` commands executed over SSH on the SV08 host (or via `brew install dfu-util` on macOS).
+  3. **BTT U2C V2.1 vs. EBB36 Gen2 Companion Breakout Board:** Clear explanation and wiring diagram showing why the **BTT U2C V2.1** is used in CAN mode (1 Mbps differential CAN bus daisy-chaining EBB36 Gen2 + Cartographer V4 with full EMI immunity against the 5.0A/120W Rapido X heater) and why the EBB36 Gen2's passive USB companion board is left unused.
+  4. **BTT HDMI5 V1.2 Installation, HDMI Audio Configuration & Stock 12864 Screen Removal:** How to physically remove the stock 12864 screen to mount the BTT HDMI5 V1.2, how the dual-path `BEEP` macro routes audio over HDMI (`hdmi_beep`) in addition to `EXP1_1`, and how to install KlipperScreen via KIAUH.
+  5. **Stock Rear-Right Z-Datum Pad (`PE12`) Removal & Armored Turtle `AT_Brush` Calibration:** How to unbolt the stock rear-right bed wiper/pressure switch so it never collides with the gantry-mounted `AT_Brush` at $Z=0$, and how to run `CALIBRATE_BRUSH_POS` to set `[_BRUSH_VARS]`.
+  6. **`klipper_tmc_autotune`, Sensorless Homing (`SG4_THRS`), Cartographer Touch & OrcaSlicer Setup:** Complete post-flash commissioning sequence.
+
+### R7. Guardrails, Safety & Verification Suite Updates
+- Strictly obey all workspace security rules: never touch files outside `/Users/davekimery/Code/SovolSV08Upgrade` and `/Users/davekimery/Code/Rapidburner`, never run destructive commands, and halt/summarize if any bug-fix loop exceeds 5 attempts.
+- Update `verify_config.py` and `test_filament_logic.py` to programmatically validate all new sections, `KlipperScreen.conf`, `lcd_12864.cfg`, macros, Jinja2 templates, temperature limits, fan logic, brush routines, and `originals/config/` SHA-256 immutability.
+
+## Acceptance Criteria
+
+### Repository & Git Hygiene
+- [ ] `originals/config/` passes 100% SHA-256 byte-identity verification.
+- [ ] `Rapidburner` docs, STLs, and OrcaSlicer files are consolidated into `/Users/davekimery/Code/SovolSV08Upgrade`.
+- [ ] Work is cleanly committed on `agent/mainline-rapidburner-sync` ready for final merge to `main`.
+
+### Mainline Klipper, Cartographer V4, `klipper_tmc_autotune` & BTT HDMI5 V1.2
+- [ ] Stock Sovol proprietary sections (`[mcu extra_mcu]`, `[probe]`, `[probe_pressure]`, `[z_offset_calibration]`, `max_accel_to_decel`, `fan_generic fan0`, `fan_generic fan1`) are completely removed from `config/printer.cfg`.
+- [ ] `[mcu can0]`, `[mcu scanner]`, `[scanner]` (Cartographer V4 with `y_offset: 27.8`, `mode: touch`), `[extruder]` (Orbiter 2.5 `rotation_distance: 4.637`, Rapido X PT1000 `max_temp: 360`, `nozzle_diameter: 0.800`), `[fan]`, `[heater_fan hotend_fan]`, `[neopixel toolhead_leds]`, `[adxl345]`, and `[lis2dw]` are properly configured in `config/printer.cfg`.
+- [ ] `[autotune_tmc]` is configured for `stepper_x`, `stepper_y`, `stepper_z`, `stepper_z1`, `stepper_z2`, `stepper_z3`, and `extruder`, with X/Y `homing_speed: 55` and Moonraker update blocks in `config/moonraker.conf`.
+- [ ] `config/KlipperScreen.conf` (for the BTT HDMI5 V1.2), HDMI audio support in `BEEP` (`hdmi_beep`), and modular `config/lcd_12864.cfg` are present and validated.
+
+### Armored Turtle `AT_Brush`, Modernized Macros & Mac Flashing Documentation
+- [ ] `CLEAN_NOZZLE` (and `AFC_BRUSH` alias) uses `[_BRUSH_VARS]` (`X <= 348`), operates at gantry height without lowering Z to `Z0.2`/`Z0.3`, and supports `MODE=touch_prep`, `MODE=wipe_only`, and `MODE=full`.
+- [ ] `START_PRINT` executes synchronously (no `_print_start_wait` recursion) with the two-stage `AT_Brush` smart scrub, `QUAD_GANTRY_LEVEL`, `BED_MESH_CALIBRATE ADAPTIVE=1`, `CARTOGRAPHER_TOUCH` at $\le 150^\circ\text{C}$, final heating, post-heat wipe, and `LINE_PURGE`.
+- [ ] `M106`, `M107`, `PAUSE`, `RESUME`, and `RESUME_FIRST_LAYER` use native `[fan]` (`printer.fan.speed` / `M106_BASE`) while preserving `fan3` exhaust control and recovery-layer fan interception.
+- [ ] `docs/sovol_sv08_mainline_klipper_rapidburner_carto4_commissioning_guide.md` thoroughly documents macOS eMMC flashing, flashing the SV08 mainboard / BTT U2C V2.1 / BTT EBB36 Gen2 / Cartographer V4, BTT U2C V2.1 vs. EBB36 Gen2 adapter selection, BTT HDMI5 V1.2 setup + HDMI audio & stock 12864 removal, and removing the stock rear-right Z-datum pad + calibrating the `AT_Brush`.
+
+### Automated Verification
+- [ ] `python3 verify_config.py` exits with code 0 and 0 errors.
+- [ ] `python3 test_filament_logic.py` exits with code 0 and 100% passing unit tests.
