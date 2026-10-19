@@ -1390,10 +1390,12 @@ def test_master_commissioning_guide_completeness():
         log_fail("Commissioning guide missing complete ASCII system architecture diagram")
     log_pass("Commissioning guide verified containing all 7 core parts and ASCII architecture diagram.")
 
-    # 2. macOS host BalenaEtcher block flashing
+    # 2. macOS host BalenaEtcher block flashing & official Armbian Sovol SV08 Trixie image
     if "BalenaEtcher" not in doc_content or "rdisk" not in doc_content or ".img.xz" not in doc_content:
         log_fail("Commissioning guide missing macOS BalenaEtcher block flashing documentation")
-    log_pass("macOS host BalenaEtcher block flashing verified documented without Windows dependency.")
+    if "armbian.com/boards/sovol-sv08" not in doc_content or "trixie" not in doc_content:
+        log_fail("Commissioning guide missing official Armbian Sovol SV08 Debian 13 (Trixie) image reference")
+    log_pass("macOS host BalenaEtcher block flashing and official Armbian Sovol SV08 Trixie image verified.")
 
     # 3. Multi-MCU compilation matrix with 28KiB bootloader
     if "STM32F103" not in doc_content or "28KiB" not in doc_content:

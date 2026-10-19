@@ -2,7 +2,7 @@
 
 **Target Hardware Stack:** Sovol SV08 CoreXY Printer  
 **Electronics & Toolhead Upgrades:**  
-- **Host System:** Allwinner H616 SoC running Mainline Debian 12 (Bookworm) / Armbian with Klipper, Moonraker & KlipperScreen  
+- **Host System:** Allwinner H616 SoC running Official Mainline Armbian for Sovol SV08 — Debian 13 (`trixie`, Linux 6.18 LTS) / Debian 12 (`bookworm`) with Klipper, Moonraker & KlipperScreen  
 - **Display & Audio:** BigTreeTech (BTT) HDMI5 V1.2 (800×480 DSI/HDMI touchscreen) + ALSA HDMI Chime Audio  
 - **Host CAN Bridge:** BigTreeTech U2C V2.1 (STM32G0B1 Candlelight firmware) @ 1 Mbps SocketCAN  
 - **Toolhead Controller (`can0`):** BigTreeTech EBB36 CAN Gen2 (STM32G0B1) @ 1 Mbps CAN bus  
@@ -18,7 +18,7 @@
 
 1. [System Architecture & Signal Routing](#1-system-architecture--signal-routing)
 2. [Part 1: macOS Host eMMC Flashing & Headless Provisioning](#part-1-macos-host-emmc-flashing--headless-provisioning)
-   - [1.1 OS Image Selection: Mainline Debian 12 vs. Stock Sovol Image](#11-os-image-selection-mainline-debian-12-vs-stock-sovol-image)
+   - [1.1 OS Image Selection: Official Armbian Sovol SV08 (Debian 13 Trixie) vs. Stock Sovol Image](#11-os-image-selection-official-armbian-sovol-sv08-debian-13-trixie-vs-stock-sovol-image)
    - [1.2 Flashing Hardware: Dedicated USB eMMC Reader vs. FEL Mode](#12-flashing-hardware-dedicated-usb-emmc-reader-vs-fel-mode)
    - [1.3 BalenaEtcher on macOS: Step-by-Step Block Flashing](#13-balenaetcher-on-macos-step-by-step-block-flashing)
    - [1.4 Pre-Boot Wi-Fi Configuration & Headless First Boot](#14-pre-boot-wi-fi-configuration--headless-first-boot)
@@ -73,7 +73,7 @@
                             ▼                                ▼
                 ┌───────────────────────┐        ┌───────────────────────┐
                 │   SV08 8GB/32GB eMMC  │ ─────► │   SV08 Motherboard    │
-                │  (Debian 12 Armbian)  │ (Slot) │ (Allwinner H616 Host) │
+                │  (Armbian Trixie 6.18)│ (Slot) │ (Allwinner H616 Host) │
                 └───────────────────────┘        └───────────┬───────────┘
                                                              │
                            ┌─────────────────────────────────┼────────────────────────────────┐
@@ -106,17 +106,22 @@
 
 ## Part 1: macOS Host eMMC Flashing & Headless Provisioning
 
-### 1.1 OS Image Selection: Mainline Debian 12 vs. Stock Sovol Image
+### 1.1 OS Image Selection: Official Armbian Sovol SV08 (Debian 13 Trixie) vs. Stock Sovol Image
 
-The factory Sovol SV08 operating system is built on a deprecated 32-bit/64-bit hybrid Allwinner Linux 4.9 kernel laden with outdated Python 2/3 shims, proprietary daemon wrappers, and a frozen Klipper build that breaks whenever upstream packages are updated.
+The factory Sovol SV08 operating system is built on a deprecated 32-bit/64-bit hybrid Allwinner Linux 4.9/5.16 kernel laden with outdated Python shims, proprietary daemon wrappers, and a frozen Klipper build that breaks whenever upstream packages are updated.
 
-Upgrading to **Mainline Debian 12 (Bookworm) / Armbian** delivers:
-1. **Modern LTS Kernel (Linux 6.1+ or 6.6+):** True in-kernel `gs_usb` driver support for the BTT U2C, high-resolution timer interrupt handling, and rock-solid USB packet scheduling.
-2. **Standard Python 3.11 Runtime:** Complete compatibility with upstream Klipper, Moonraker, KlipperScreen, `klipper_tmc_autotune`, and the Cartographer survey daemon.
-3. **Pure SocketCAN Stack:** Native Linux networking stack without proprietary Sovol wrapper daemons.
-4. **Standard Debian Repositories:** Direct access via `apt` to debugging tools (`can-utils`, `dfu-util`, `htop`, `nmap`) and audio stacks (`alsa-utils`).
+Early SV08 mainline conversions required flashing a generic BigTreeTech CB1 Debian 11/12 image and manually replacing device tree (`.dtb`) files and `BoardEnv.txt` overlays. Today, the **Sovol SV08 is natively supported in mainline Armbian** (`config/boards/sovol-sv08.csc`, merged via `armbian/build#10255` and maintained by Aleksei/`lexfrei`, replacing the retired `sovobian` project).
 
-**Recommended Image Asset:** Download the mainline Armbian Bookworm Minimal or Server image built for the Allwinner H616 SV08 (e.g., `Armbian_community_SV08_Bookworm_current_minimal.img.xz`).
+Upgrading to the **Official Armbian Sovol SV08 Image (Debian 13 `trixie` + Linux 6.18 LTS)** delivers:
+1. **Dedicated Sovol SV08 Device Tree (`sun50i-h616-sovol-sv08.dtb`):** Pre-configured specifically for the SV08 host board out of the box—clocks the onboard eMMC (`&mmc2`) at the exact vendor-validated **45 MHz** (`max-frequency = <45000000>`, 8-bit bus width) for rock-solid eMMC reliability and automatically enables the `uart3-pi` overlay without any manual `BoardEnv.txt` hacks.
+2. **macOS-Native FAT32 Boot Partition (`BOOT`):** Formats `/boot` as FAT32 (`BOOT_FS_LABEL="BOOT"`), allowing macOS Finder to mount `/Volumes/BOOT` natively after flashing so you can pre-configure Wi-Fi before first boot.
+3. **Modern Linux 6.18 LTS Kernel & Pure SocketCAN:** Native in-kernel `gs_usb` driver support for the BTT U2C V2.1, high-resolution timer interrupt handling, and deterministic USB packet scheduling.
+4. **Debian 13 (`trixie`) & Python 3 Compatibility:** Full compatibility with KIAUH, Mainline Klipper, Moonraker, Mainsail, KlipperScreen, `klipper_tmc_autotune`, Cartographer V4, and Klippain Shake&Tune, plus direct `apt` access to `can-utils`, `dfu-util`, `alsa-utils`, and `feh`.
+
+**Recommended Official Image Asset:**
+- **Download Page:** [**Official Armbian Sovol SV08 Board Page (`https://armbian.com/boards/sovol-sv08`)**](https://armbian.com/boards/sovol-sv08)
+- **Direct Image File:** Download the latest **Trixie Current Minimal** rolling release from the official Armbian board page (e.g., `Armbian_community_26.11.0-trunk.100_Sovol-sv08_trixie_current_6.18.57_minimal.img.xz`).
+  - *Note on `armbian.com` vs. GitHub Community Releases:* Both pull from the same official Armbian `sovol-sv08` build pipeline; the image on `https://armbian.com/boards/sovol-sv08` (`trunk.100` / kernel `6.18.57`) is simply the newest rolling build (ahead of the `trunk.95` / `6.18.56` snapshot on the GitHub community releases mirror). Always prefer the newer `trunk` build from the official Armbian SV08 board page.
 
 ---
 
@@ -128,8 +133,8 @@ This is the fastest, cleanest, and most reliable method on macOS.
 - **Procedure:**
   1. Power off the SV08 and unplug the AC power cord.
   2. Open the electronics compartment cover on the bottom plate.
-  3. Locate the small eMMC daughterboard seated on the motherboard socket. Gently lift both edges straight up to disengage the high-density board-to-board connector.
-  4. Seat the eMMC daughterboard into the USB eMMC reader, aligning pin 1.
+  3. Locate the small eMMC daughterboard seated on the motherboard socket. Remove the 2 retaining screws and gently lift both edges straight up to disengage the high-density board-to-board connector (note the orientation arrow on the board/module).
+  4. Seat the eMMC daughterboard into the USB eMMC reader, aligning the orientation arrow / pin 1.
   5. Plug the USB eMMC reader into your Mac (use a certified USB-C to USB-A adapter if on Apple Silicon MacBooks).
   6. **CRITICAL macOS DIALOG:** macOS will pop up an alert stating:  
      `"The disk you attached was not readable by this computer."`  
@@ -167,8 +172,8 @@ BalenaEtcher performs raw sector-by-sector writing and bitstream verification on
    - In macOS, navigate to **System Settings > Privacy & Security > Full Disk Access**.
    - Verify that **balenaEtcher** is toggled ON (required to write to physical raw block devices `/dev/rdiskN`).
 2. **Execute Flashing:**
-   - Launch **balenaEtcher**.
-   - Click **Flash from file** $\rightarrow$ select your downloaded `.img.xz` or uncompressed `.img` Debian 12 / Armbian file.
+   - Launch **balenaEtcher** (or **Armbian Imager** / **Raspberry Pi Imager**).
+   - Click **Flash from file** $\rightarrow$ select your downloaded `Armbian_community_26.11.0-trunk.100_Sovol-sv08_trixie_current_6.18.57_minimal.img.xz` file (no need to manually extract `.xz` first).
    - Click **Select target** $\rightarrow$ choose the eMMC reader drive.
      - *Safety Check:* Look for the drive corresponding to the eMMC capacity (~8.0 GB, 16.0 GB, or 32.0 GB). Ensure you do **NOT** select your macOS system drive (`Macintosh HD`) or external Time Machine backup drives.
    - Click **Flash!**.
@@ -187,25 +192,26 @@ BalenaEtcher performs raw sector-by-sector writing and bitstream verification on
 
 ### 1.4 Pre-Boot Wi-Fi Configuration & Headless First Boot
 
-#### Optional: Pre-Configuring Wi-Fi on macOS
-If you do not have an Ethernet cable near the printer:
-1. Re-insert the flashed eMMC reader into your Mac.
-2. macOS will mount the FAT32 `armbi_boot` partition.
-3. Open Terminal or TextEdit and edit `armbian_first_run.txt` (or configure NetworkManager in `/system-connections/`):
+#### Optional: Pre-Configuring Wi-Fi on macOS (`/Volumes/BOOT`)
+Because the official Armbian `sovol-sv08` board configuration formats the boot partition as FAT32 with label `BOOT`, macOS mounts it natively in Finder:
+1. Re-insert the flashed USB eMMC reader into your Mac (click **Ignore** if macOS warns about the second ext4 partition, while Finder mounts the FAT32 **`BOOT`** volume at `/Volumes/BOOT`).
+2. In `/Volumes/BOOT`, rename (or copy) **`armbian_first_run.txt.template`** to **`armbian_first_run.txt`** (removing the `.template` extension).
+3. Open `/Volumes/BOOT/armbian_first_run.txt` in a plain-text editor (or `nano /Volumes/BOOT/armbian_first_run.txt` in Terminal) and configure the Wi-Fi block:
    ```ini
-   FR_general_delete_this_file_after_completion=0
+   FR_general_delete_this_file_after_completion=1
+   FR_net_change_defaults=1
    FR_net_wifi_enabled=1
-   FR_net_wifi_ssid="YOUR_WIFI_SSID"
-   FR_net_wifi_key="YOUR_WIFI_PASSWORD"
-   FR_net_wifi_countrycode="US"
+   FR_net_wifi_ssid='YOUR_2.4GHZ_WIFI_SSID'
+   FR_net_wifi_key='YOUR_WIFI_PASSWORD'
+   FR_net_wifi_countrycode='US'
    ```
-4. Save the file and safely eject the volume.
+4. Save the file and safely eject `/Volumes/BOOT` (`diskutil eject /Volumes/BOOT`).
 
 #### Hardware Reinstallation & First Boot
-1. Align the eMMC module carefully over the socket on the SV08 motherboard. Press down firmly with balanced thumb pressure until both connectors click fully into place.
-2. Connect an Ethernet cable from the SV08 to your local router (recommended for first boot).
+1. Align the eMMC module carefully over the socket on the SV08 motherboard (matching the orientation arrow) and press down firmly until the connector clicks into place, then reinstall the 2 small retaining screws.
+2. Connect an Ethernet cable from the SV08 to your local router (recommended for first boot if you skipped `armbian_first_run.txt`).
 3. Connect power and switch on the SV08.
-4. **First Boot Initialization:** Wait **90 to 120 seconds**. The system automatically expands the root filesystem partition across the remaining eMMC capacity and generates unique SSH host keys.
+4. **First Boot Initialization:** Wait **90 to 120 seconds**. Armbian automatically expands the root ext4 partition across the full eMMC capacity and generates SSH host keys.
 
 ---
 
@@ -214,23 +220,30 @@ If you do not have an Ethernet cable near the printer:
 #### Discovering the Printer on macOS
 Open macOS Terminal:
 ```bash
-# Check mDNS hostname
-ping -c 3 sv08.local
+# Check default Armbian mDNS hostname for the sovol-sv08 board
+ping -c 3 sovol-sv08.local
 
-# Or sweep local subnet via arp
-arp -a | grep -iE "b8:27|02:00|54:ef"
-
-# Or sweep subnet via nmap
+# Or check your router's DHCP client list / sweep local subnet via nmap
 nmap -sn 192.168.1.0/24
 ```
 
-#### Initial SSH Connection
+#### Initial SSH Connection & First-Boot Account Setup Wizard (`root` $\rightarrow$ `sovol`)
+On a freshly flashed official Armbian Minimal image, the initial first-boot login is `root`:
 ```bash
-ssh sovol@sv08.local
-# Or: ssh sovol@192.168.1.XXX
+ssh root@sovol-sv08.local
+# Or: ssh root@192.168.1.XXX
 ```
-- **Default Credentials:** User `sovol`, Password `sovol` (or User `root`, Password `1234` on base Armbian).
-- Follow the prompt to set your secure password and set default shell to `bash`.
+- **Default One-Time Credentials:** User `root`, Password **`1234`**.
+- **Interactive Armbian First-Boot Wizard:** Immediately upon logging in, Armbian will walk you through 3 prompts:
+  1. **New `root` password:** Enter and confirm a new password for `root`.
+  2. **Default shell:** Select **`bash`**.
+  3. **Create a normal user account:** **Enter `sovol` as the username** (and set your chosen password and display name).
+     > [!IMPORTANT] **Why You Must Name the User `sovol`**
+     > Every path across [`config/printer.cfg`](file:///Users/davekimery/Code/SovolSV08Upgrade/config/printer.cfg), [`config/Macro.cfg`](file:///Users/davekimery/Code/SovolSV08Upgrade/config/Macro.cfg), [`config/moonraker.conf`](file:///Users/davekimery/Code/SovolSV08Upgrade/config/moonraker.conf), and [`config/KlipperScreen.conf`](file:///Users/davekimery/Code/SovolSV08Upgrade/config/KlipperScreen.conf) (e.g., `/home/sovol/printer_data/...`, `/home/sovol/klippy-env/...`, `/home/sovol/klipper_tmc_autotune`) is pre-configured for `/home/sovol`. Naming your user `sovol` during Armbian's setup wizard guarantees 100% drop-in compatibility with zero path edits!
+- Once the wizard finishes, log out of `root` (`exit`) and log back in as **`sovol`** for all remaining steps (KIAUH refuses to run as `root`):
+  ```bash
+  ssh sovol@sovol-sv08.local
+  ```
 
 #### Post-Boot Wi-Fi Setup (if Ethernet was used initially)
 ```bash
@@ -241,7 +254,7 @@ ip -br addr show wlan0
 
 #### System Updates & KIAUH Installation
 ```bash
-# Update base repositories
+# Update base Debian 13 (Trixie) repositories
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y git curl wget build-essential libusb-1.0-0-dev pkg-config can-utils dfu-util alsa-utils feh
 
