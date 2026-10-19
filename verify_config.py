@@ -1294,12 +1294,16 @@ def test_klipperscreen_configuration():
                 log_fail(f"Preset [{sec}] gcode must invoke SET_FILAMENT_PROFILE MATERIAL={p_data['mat']}, got: {gcode}")
         log_pass(f"KlipperScreen preheat preset verified: [{sec}] (ext={ext}C, bed={bed}C)")
 
-    # 4. Custom menu hierarchies (6 hierarchies verified)
+    # 4. Custom menu hierarchies and Shake&Tune HDMI5 graph buttons
     required_menus = [
         "menu __main smart_filament",
         "menu __main bed_dryer",
         "menu __main nozzle_scrub",
         "menu __main sv08_calibration",
+        "menu __main sv08_calibration shaketune_belts",
+        "menu __main sv08_calibration shaketune_shaper",
+        "menu __main sv08_calibration shaketune_vibrations",
+        "menu __main sv08_calibration show_shaketune_graph",
         "menu __main print_recovery",
         "menu __main chamber_control",
     ]

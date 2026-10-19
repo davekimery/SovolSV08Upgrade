@@ -243,7 +243,7 @@ ip -br addr show wlan0
 ```bash
 # Update base repositories
 sudo apt update && sudo apt upgrade -y
-sudo apt install -y git curl wget build-essential libusb-1.0-0-dev pkg-config can-utils dfu-util alsa-utils
+sudo apt install -y git curl wget build-essential libusb-1.0-0-dev pkg-config can-utils dfu-util alsa-utils feh
 
 # Clone KIAUH
 cd ~
@@ -258,6 +258,21 @@ In KIAUH, install in sequence:
 2. `1) [Install]` $\rightarrow$ `2) [Moonraker]`
 3. `1) [Install]` $\rightarrow$ `3) [Mainsail]` (or Fluidd)
 4. `1) [Install]` $\rightarrow$ `4) [KlipperScreen]`
+5. `4) [Advanced]` $\rightarrow$ `8) [G-Code Shell Command]` (Required for HDMI audio chimes `hdmi_beep` and on-screen Shake&Tune graph popup `show_shaketune_graph`)
+
+#### Host Klipper Extensions (`klipper_tmc_autotune`, `cartographer-klipper`, & `Klippain Shake&Tune`)
+Run the three official host installers so Klipper recognizes `[autotune_tmc]`, `[scanner]`, and `[shaketune]`:
+```bash
+# 1. Klipper TMC Autotune
+wget -O - https://raw.githubusercontent.com/andrewmcgr/klipper_tmc_autotune/main/install.sh | bash
+
+# 2. Cartographer V4 Klipper Plugin
+git clone https://github.com/Cartographer3D/cartographer-klipper.git ~/cartographer-klipper
+~/cartographer-klipper/install.sh
+
+# 3. Klippain Shake&Tune (Belt Tension Comparison, Shaper & Vibrations Graphs)
+wget -O - https://raw.githubusercontent.com/Frix-x/klippain-shaketune/main/install.sh | bash
+```
 
 ---
 
@@ -1085,25 +1100,45 @@ Klipper records backlash compensation ($\approx 0.005\text{ mm}$).
 
 ---
 
-### Phase 8: Dual-Chip Input Shaper Calibration & Resonance Testing
+### Phase 8: Two-Stage Belt Tensioning (Acoustic + Klippain Shake&Tune) & Input Shaper on the BTT HDMI5
 
-The printer features dual hardware accelerometers:
-- Primary: `[adxl345]` on Cartographer V4 (`scanner:PA3`)
-- Secondary: `[lis2dw]` on BTT EBB36 Gen2 (`can0:PB12`)
+Because the CoreXY belt paths and XY joints have been rebuilt with the Mad Mechatronic split clamshell assemblies, proper belt tensioning requires a **two-stage workflow**:
+1. **Stage 1 (Static Acoustic Dial-In):** Equalizes raw static tension across a $150\text{ mm}$ span using a smartphone acoustic frequency app (Gates Carbon Drive / Spectroid / Sonic Tools).
+2. **Stage 2 (Dynamic CoreXY Differential Matching via Klippain Shake&Tune):** Uses the onboard accelerometers (`[adxl345]` on Cartographer V4 and `[lis2dw]` on EBB36 Gen2) to sweep the diagonal CoreXY belt paths ($A$ vs. $B$), verify gantry squareness/idler health, and pop the resulting PNG graph **directly onto the BTT HDMI5 V1.2 touchscreen** without needing to SSH in.
 
-#### Automated Shaper Calibration
-```gcode
-SHAPER_CALIBRATE_XY CHIP=adxl345
-```
-The macro homes axes, levels the gantry, positions at $(175, 175, 20)$, and executes frequency sweeps ($5 - 133\text{ Hz}$) on X and Y.
+#### 8.1 Stage 1: Coarse Mechanical Squareness & Acoustic Phone App Dial-In
+1. With motors disabled (`M84`), gently push the X-beam all the way to the front idler mounts. Both left and right XY joints must touch the front stops simultaneously with zero gap ($< 0.2\text{ mm}$).
+2. Move the gantry to `Y = 350 mm` and center the toolhead at `X = 175 mm` so the front-to-XY-joint belt spans measure **$150\text{ mm}$** on both the left and right sides.
+3. Pluck the upper (Belt A) and lower (Belt B) outer spans like a guitar string while holding your smartphone microphone $10 - 20\text{ mm}$ from the belt:
+   - **6mm Gates 2GT Belts (Today's Rebuild):** Target **$110\text{ Hz} \pm 2\text{ Hz}$** on both belts.
+   - **9mm Gates 2GT Belts (Future Monolith 2WD Upgrade):** Target **$140\text{ Hz} \pm 2\text{ Hz}$** on both belts.
+   - *Optional Live Excitation Helper:* You can also run `EXCITATE_BELT_FOR_TENSION FREQUENCY=110 AXIS=a` (or `AXIS=b`) from the console while adjusting the front M5 tensioners.
 
-#### Expected Benchmark Results (RapidBurner v8 + Monolith Joints):
+#### 8.2 Stage 2: Fine CoreXY Belt Matching with Klippain Shake&Tune (`SHAKETUNE_BELTS`)
+Acoustic plucking only measures static standing-wave tension on a single span—it cannot detect dynamic CoreXY differential imbalance, belt twist, or idler bearing rub inside the XY joints.
+1. On the **BTT HDMI5 V1.2** touchscreen, navigate to **Calibration $\rightarrow$ Compare Belts A/B (Shake&Tune)** (or run `SHAKETUNE_BELTS` in Mainsail).
+2. The printer automatically:
+   - Homes all axes and runs `QUAD_GANTRY_LEVEL` if not already leveled.
+   - Parks at $(175, 175, 20)$ and runs `COMPARE_BELTS_RESPONSES`, sweeping the two diagonal CoreXY belt vectors independently.
+   - Renders a high-resolution twin-belt PSD comparison chart + **Mechanical Health Index (MHI)** in `~/printer_data/config/ShakeTune_results/belts/`.
+   - **Automatically pops the finished PNG graph full-screen (`800x480`) onto the BTT HDMI5 V1.2 touchscreen!**
+3. **How to Read the Belt Graph on Your BTT HDMI5 Screen:**
+   - **Peak Alignment (Belt A vs. Belt B):** The primary resonant peaks of Belt A and Belt B should overlap within **$1 - 2\text{ Hz}$** and have nearly identical amplitude. If Belt A's peak is at a lower frequency than Belt B, tighten the Belt A front M5 tensioner by $1/8$ to $1/4$ turn and re-run **Compare Belts A/B (Shake&Tune)**.
+   - **Single Clean Peak vs. Double/Jagged Peaks:** A single sharp peak with an MHI score labeled **Excellent / Good ($> 85\%$ similarity)** confirms smooth idler bearings and zero belt flange rub. A split double-peak indicates a belt riding against an idler flange or an over-compressed XY joint M5 bolt.
+   - **Dismissing the Graph:** Simply **tap anywhere on the BTT HDMI5 touchscreen** to close the full-screen graph and return to KlipperScreen. You can re-open the most recent graph anytime via **Calibration $\rightarrow$ View Latest Graph on Screen** (`SHOW_SHAKETUNE_GRAPH`), or view/download all historical plots in Mainsail under `Configuration -> ShakeTune_results`.
+
+#### 8.3 Stage 3: Input Shaper Spectrograms (`SHAKETUNE_INPUT_SHAPER`) & Vibrations Profile (`SHAKETUNE_VIBRATIONS`)
+1. On the **BTT HDMI5 V1.2** touchscreen, tap **Calibration $\rightarrow$ Shaper Plots (Shake&Tune)** (or run `SHAKETUNE_INPUT_SHAPER` / `SHAPER_CALIBRATE_XY CHIP=adxl345`).
+2. When the X and Y sweeps finish, the annotated Input Shaper spectrogram PNG pops up directly on the BTT HDMI5 screen showing recommended shapers, damping ratios, and remaining vibration percentages.
+3. Optional: Tap **Calibration $\rightarrow$ Vibrations Profile (Shake&Tune)** (`SHAKETUNE_VIBRATIONS`) to sweep travel speeds and angles and verify how `klipper_tmc_autotune` suppresses stepper motor modal resonances.
+
+#### Expected Benchmark Results (RapidBurner v8 + Rebuilt Gantry Joints):
 | Axis | Natural Frequency ($f_n$) | Recommended Shaper | Max Recommended Accel |
 | :--- | :--- | :--- | :--- |
 | **X-Axis** | **$75 - 82\text{ Hz}$** | **MZV** (or EI) | **$12,000 - 15,000\text{ mm/s}^2$** |
 | **Y-Axis** | **$52 - 58\text{ Hz}$** | **MZV** | **$6,500 - 8,000\text{ mm/s}^2$** |
 
-Save shaper values: `SAVE_CONFIG`.
+Apply the recommended shaper settings (or run `SAVE_CONFIG` if using `SHAPER_CALIBRATE_XY`).
 
 ---
 
