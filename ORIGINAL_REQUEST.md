@@ -291,3 +291,55 @@ Integrity mode: development
 ### Automated Verification
 - [ ] `python3 verify_config.py` exits with code 0 and 0 errors.
 - [ ] `python3 test_filament_logic.py` exits with code 0 and 100% passing unit tests.
+
+
+## Follow-up — 2026-10-19T16:20:53Z
+
+This is a single self-contained fix; keep it small and focused. Update `/Users/davekimery/Code/SovolSV08Upgrade/docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md` (and cross-reference in `/Users/davekimery/Code/SovolSV08Upgrade/docs/sovol_sv08_rapido_x_ebb36_can_guide.md` and `/Users/davekimery/Code/SovolSV08Upgrade/verify_config.py`) to document **Method A** for compensating the CoreXY belt geometry when pairing **Mad Mechatronic's Sovol SV08 CoreXY Fix (`#1126481`)** with **Francois Rainville's SV08 Minimalistic Dragon Burner X-Carriage (`#1049547` / `xcarriage-sv08_dragonburner_carriage.stl`)**, including the complete bench caliper measurement, OpenSCAD (`.scad`) parameter editing and STL export workflow on macOS, and printing with calibrated post-anneal Fiberon PET-CF17 shrinkage settings.
+
+Working directory: `/Users/davekimery/Code/SovolSV08Upgrade`
+Integrity mode: development
+
+## Verification Resources
+
+- Automated verification suites: `/Users/davekimery/Code/SovolSV08Upgrade/verify_config.py` and `/Users/davekimery/Code/SovolSV08Upgrade/test_filament_logic.py`
+- Target guides:
+  - `/Users/davekimery/Code/SovolSV08Upgrade/docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md`
+  - `/Users/davekimery/Code/SovolSV08Upgrade/docs/sovol_sv08_rapido_x_ebb36_can_guide.md`
+- Pristine baseline backup (must never be modified): `/Users/davekimery/Code/SovolSV08Upgrade/originals/config/`
+
+## Requirements
+
+### R1. Update `docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md` (and Cross-Reference in `docs/sovol_sv08_rapido_x_ebb36_can_guide.md`) for Method A
+- In Section 2.A of `docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md`, add a comprehensive subsection detailing **Method A: Customizing the Mad Mechatronic `.scad` Offsets for the SV08 Minimalistic Dragon Burner X-Carriage (`xcarriage-sv08_dragonburner_carriage.stl`)**:
+  1. **Geometric Explanation:** Explain why the default Mad Mechatronic `.scad` Y-offsets (`ofsRearLeftPulley = [0.2, -1.2]`, `ofsRearRightPulley = [-0.3, -1.55]`, `ofsFrontLeftPulley = [2.0, -2.9]`, `ofsFrontRightPulley = [2.0, -3.1]`) were designed around the stock Sovol metal X-carriage plate (which holds the belts $\Delta Y_{\text{stock}} \approx 1.4\text{–}1.6\text{ mm}$ forward of the MGN12H face), whereas `xcarriage-sv08_dragonburner_carriage.stl` ($33.00 \times 12.00 \times 32.365\text{ mm}$) pinches the smooth backing of both the Upper belt ($Z = +5.0\text{ mm}$) and Lower belt ($Z = -5.0\text{ mm}$) directly against the steel MGN12H block face at $Y = 12.00\text{ mm}$ ($0.00\text{ mm}$ backing offset, GT2 teeth at $Y = 10.80\text{–}11.60\text{ mm}$). Explain why combining both unadjusted would over-correct in $Y$, while using stock XY joints would leave the $+2.0\text{ mm}$ Y-rail belt error and the $1.6\text{ mm}$ Upper-vs-Lower tier stagger uncorrected.
+  2. **60-Second Bench Caliper Measurement (No Gantry Reassembly Required):** Step-by-step instructions to measure $\Delta Y_{\text{stock}}$ (`d_stock`, typically $1.4\text{–}1.6\text{ mm}$) on the removed stock Sovol X-carriage plate on the workbench (from its flat rear MGN12H mating face to the back of the belt in the stock clip).
+  3. **macOS OpenSCAD Editing & STL Export Workflow:**
+     - Installing OpenSCAD on macOS (`brew install --cask openscad` or `openscad.org`) and opening Mad Mechatronic's `.scad` file from Printables `#1126481`.
+     - Updating the 4 pulley offset vectors by adding `+ d_stock` to each Y-offset while preserving the X-offsets and the $1.6\text{ mm}$ front-to-rear tier differential:
+       ```openscad
+       d_stock = 1.4; // Replace with your caliper measurement (mm) from stock plate MGN12H face to belt back
+       ofsRearLeftPulley   = [ 0.2, -1.20 + d_stock ]; // -> [ 0.2,  0.20]
+       ofsRearRightPulley  = [-0.3, -1.55 + d_stock ]; // -> [-0.3, -0.15]
+       ofsFrontLeftPulley  = [ 2.0, -2.90 + d_stock ]; // -> [ 2.0, -1.50]
+       ofsFrontRightPulley = [ 2.0, -3.10 + d_stock ]; // -> [ 2.0, -1.70]
+       ```
+     - Mention the optional `topThickness` adjustment ($-5\text{ mm}$) in the `.scad` file if reusing stock $\text{M4}\times 35\text{ mm}$ bolts instead of $\text{M4}\times 40\text{ mm}$ bolts.
+     - Step-by-step instructions to render (`F6` / `Design -> Render`) and export (`F7` / `File -> Export -> Export as STL...`) each of the parts (`Left_Lower_Carriage.stl`, `Right_Lower_Carriage.stl`, `Left_Upper_Cover.stl`, `Right_Upper_Cover.stl`, and `Pulley_Spacers.stl`).
+     - Connecting the exported `.stl` files directly into the OrcaSlicer `0.6 mm` nozzle + **calibrated post-anneal Fiberon PET-CF17 shrinkage compensation** (`99.50%–99.70%` XY shrinkage from the 100 mm calibration bar, pre-anneal M4 heat-set insert installation, two-stage $80^\circ\text{C} \rightarrow 100^\circ\text{C}$ annealing, and post-anneal $5.0\text{ mm}$ coaxial hand-reaming).
+- Add a concise cross-reference callout in `docs/sovol_sv08_rapido_x_ebb36_can_guide.md` (under Section 3.4 "SV08 Gantry Carriage Interface" / Section 4 Step 2) pointing to Method A in `docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md`.
+
+### R2. Guardrails & Automated Verification (`verify_config.py` & `test_filament_logic.py`)
+- Work on the isolated git branch `agent/xy-joint-scad-method-a` in `/Users/davekimery/Code/SovolSV08Upgrade` (do NOT switch to `main`).
+- Use native file editing tools (`view_file`, `replace_file_content`, `write_to_file`) for all file edits; restrict `run_command` to `git` and running `python3 verify_config.py` and `python3 test_filament_logic.py`.
+- Expand `verify_config.py` to assert that `docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md` contains the Method A OpenSCAD workflow (`ofsRearLeftPulley`, `ofsFrontLeftPulley`, `d_stock`, `xcarriage-sv08_dragonburner_carriage.stl`, OpenSCAD `F6`/`F7` export, and PET-CF17 shrinkage calibration).
+- Keep `originals/config/` 100% byte-identical.
+
+## Acceptance Criteria
+
+### Documentation & Verification
+- [ ] `docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md` thoroughly documents Method A (bench caliper measurement of `d_stock`, OpenSCAD `.scad` offset math for `xcarriage-sv08_dragonburner_carriage.stl`, rendering/exporting `.stl` files, and printing with calibrated annealed PET-CF17 shrinkage settings).
+- [ ] `docs/sovol_sv08_rapido_x_ebb36_can_guide.md` includes a cross-reference to Method A for the Minimalistic Dragon Burner X-Carriage belt plane.
+- [ ] `originals/config/` passes 100% SHA-256 byte-identity check.
+- [ ] `python3 verify_config.py` exits with code 0 and 0 errors.
+- [ ] `python3 test_filament_logic.py` exits with code 0 and 100% passing unit tests.

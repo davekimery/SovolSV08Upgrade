@@ -89,13 +89,165 @@ Because the `625-2RS` bearing has a $5.0\text{ mm}$ inner bore and the 20T pulle
    * `Left_Lower_Carriage.stl` & `Right_Lower_Carriage.stl` (1x each)
    * `Left_Upper_Cover.stl` & `Right_Upper_Cover.stl` (1x each)
    * `Pulley_Spacers.stl` (Full set — the stepped inner ring must face the inner bearing race of the stock idlers!)
-   * *Note on Belt Clips:* Do **not** combine this with `Laut Indah`'s offset hotend belt clip (`#1143921`); Mad Mechatronic already shifts the XY joint pulley offsets (`ofsRearLeftPulley = [0.2, -1.2]`, `ofsRearRightPulley = [-0.3, -1.55]`, `ofsFrontLeftPulley = [2.0, -2.9]`) to align directly with the stock toolhead belt clamps.
+   * *Stock Carriage Belt Alignment:* Mad Mechatronic's default upstream STLs already shift the XY joint pulley offsets (`ofsRearLeftPulley = [0.2, -1.2]`, `ofsRearRightPulley = [-0.3, -1.55]`, `ofsFrontLeftPulley = [2.0, -2.9]`, `ofsFrontRightPulley = [2.0, -3.1]`) to align directly with the stock toolhead belt clamps (do *not* combine with `Laut Indah`'s `#1143921` offset clip).
+   * *Minimalistic Dragon Burner Carriage Pairing:* If you are upgrading to Francois Rainville's [**SV08 Minimalistic Dragon Burner X-Carriage**](https://www.printables.com/model/1049547-sv08-minimalistic-dragonburner-x-carriage) (`#1049547` / `#1157742`, file: `xcarriage-sv08_dragonburner_carriage.stl`) for a Dragon Burner or Rapid Burner toolhead, the belts clamp flush to the MGN12H block face ($0.00\text{ mm}$ offset) rather than the $+1.4\text{--}1.6\text{ mm}$ stock plate standoff. You must follow **Method A** detailed below in this section to update the OpenSCAD offsets before printing!
 2. **Assembly & Leveling Jigs:** [**Sovol SV08 Gantry Alignment Blocks (Manual QGL Fix)**](https://www.printables.com/model/1561563-sovol-sv08-gantry-alignment-blocks-manual-qgl-fix) (Printables `#1561563`)
    * Print **4x** of the $67\text{ mm}$ Z-alignment blocks (fast draft PLA/PETG is fine for these temporary setup blocks).
 3. **MGN12 Rail Alignment Blocks (For Today & Future Titanium Tube Swap):**
    * Print **2x** standard $2020\text{ / MGN12}$ centering jigs (keeps the MGN12 rail dead-parallel to the $20\times 20\text{ mm}$ beam datum edge when transferring your rail to the Titanium tube later).
 4. **Optional Double-Shear Stepper Mount:** [**Sovol SV08 Dual Shear Stepper Mounts by Excit3D - Talon**](https://www.printables.com/model/1511426-sovol-sv08-dual-shear-stepper-mounts) (Printables `#1511426`)
    * Only print today if you are using Option 3 above or already have $\ge 29\text{--}35\text{ mm}$ shaft steppers; otherwise, save this for when you swap steppers later (since it bolts onto the top of the rear motor mounts externally without touching the belt path).
+
+---
+
+#### Method A: Customizing the Mad Mechatronic `.scad` Offsets for the SV08 Minimalistic Dragon Burner X-Carriage (`xcarriage-sv08_dragonburner_carriage.stl`)
+
+When pairing **Mad Mechatronic's Sovol SV08 CoreXY Fix (`#1126481`)** with **Francois Rainville's SV08 Minimalistic Dragon Burner X-Carriage (`#1049547` / `#1157742`, file: `xcarriage-sv08_dragonburner_carriage.stl`)**, you encounter a fundamental belt-plane discrepancy between Sovol's factory sheet-metal carriage and custom Voron-style toolhead mounts. 
+
+**Method A** is the definitive, mathematically exact procedure to compensate the CoreXY belt geometry at the source using the parametric OpenSCAD file on macOS, printing with calibrated post-anneal Fiberon PET-CF17 shrinkage settings.
+
+---
+
+##### 1. Kinematic & Geometric Analysis: Why Unadjusted STLs Over-Correct in Y
+
+```
+        SOVOL FACTORY CARRIAGE vs. MINIMALISTIC DRAGON BURNER CARRIAGE
+                          BELT RETENTION GEOMETRY (TOP VIEW)
+
+  A. Stock Sovol Metal Carriage Plate:
+     [ MGN12H Rail Block Face ]
+              │ (Mating face @ Y = 0 mm reference)
+     [ Sheet Metal Plate ] ──► Belt clamp standoff holds belt forward:
+              :                ΔY_stock ≈ +1.4 mm to +1.6 mm forward of block face
+              ▼
+        [ Belt Back ]  ═══════ (Belt routed to Mad Mechatronic default idler offsets)
+
+  B. Minimalistic Dragon Burner Carriage (`xcarriage-sv08_dragonburner_carriage.stl`):
+     [ MGN12H Rail Block Face @ Y = 12.00 mm ]
+     ║ │ (Zero Standoff: Belt backing clamped flush against rail block face)
+     ║ └── [ Smooth Belt Back @ Y = 12.00 mm (Offset = 0.00 mm from block face) ]
+     ║       [ GT2 Molded Teeth @ Y = 10.80 mm – 11.60 mm ]
+     ║       [ Carriage Body (33.00 mm W x 12.00 mm D x 32.365 mm H) ]
+     ▼
+```
+
+* **The Stock Sovol Metal Plate Baseline:**
+  * Mad Mechatronic designed the default Y-offsets in the parametric OpenSCAD script (`ofsRearLeftPulley = [0.2, -1.2]`, `ofsRearRightPulley = [-0.3, -1.55]`, `ofsFrontLeftPulley = [2.0, -2.9]`, `ofsFrontRightPulley = [2.0, -3.1]`) specifically around the **stock Sovol sheet-metal X-carriage plate**.
+  * On the stock plate, the bent sheet-metal anchor tabs hold the belts forward of the MGN12H linear block face by $\Delta Y_{\text{stock}} \approx 1.4\text{--}1.6\text{ mm}$ (nominally $1.4\text{ mm}$).
+  * To make the belt runs parallel to the X-axis, Mad Mechatronic shifted the pulley positions forward in CAD (using negative Y offsets: $-1.2\text{ mm}$ to $-3.1\text{ mm}$) to compensate for this $+1.4\text{ mm}$ forward standoff.
+* **The Minimalistic Dragon Burner X-Carriage Architecture:**
+  * In contrast, Francois Rainville's `xcarriage-sv08_dragonburner_carriage.stl` ($33.00 \times 12.00 \times 32.365\text{ mm}$) mounts with its flat rear face ($Y = 12.00\text{ mm}$) bolted directly flush against the steel face of the MGN12H bearing block.
+  * Inside its left and right vertical belt pockets, molded GT2 teeth face **rearward** between $Y = 10.80\text{ mm}$ and $11.60\text{ mm}$.
+  * The smooth back of both the **Upper belt ($Z = +5.0\text{ mm}$)** and **Lower belt ($Z = -5.0\text{ mm}$)** pinches directly against the steel MGN12H block face at $Y = 12.00\text{ mm}$ ($0.00\text{ mm}$ backing offset).
+* **The Consequence of Combining Unadjusted Models:**
+  * If you print the default Mad Mechatronic STLs unadjusted, the idler pulleys remain shifted forward to match the missing $+1.4\text{ mm}$ stock plate standoff. Because the belts are clamped flush against the block face at $0.00\text{ mm}$, the default pulleys sit **too far forward by $\sim 1.4\text{--}1.6\text{ mm}$**, creating an **over-correction in Y** and pulling the belts at a diagonal angle across the X-beam stroke.
+* **Why You Cannot Revert to Stock Sovol XY Joints:**
+  * Reverting to factory Sovol molded XY joints is equally unacceptable: factory Sovol joints have a **$+2.0\text{ mm}$ Y-rail belt error** (belts run misaligned along the Y-axis rails, scrubbing idler flanges) and fail to correct the **$1.6\text{ mm}$ front-to-rear tier stagger** between the upper and lower belt layers.
+* **The Sound Solution (Method A):**
+  * Customizing Mad Mechatronic's `.scad` model preserves the critical $+2.0\text{ mm}$ Y-rail alignment and the $1.6\text{ mm}$ tier differential, while shifting all four pulley Y-coordinates rearward (in the $+Y$ CAD direction) by exactly `+ d_stock` to align with the $0.00\text{ mm}$ backing offset of `xcarriage-sv08_dragonburner_carriage.stl`.
+* **Generalized Carriage Belt-Plane Formula:**
+  * For builders using other custom toolhead carriages, the required Y-shift generalizes to:
+    $$\Delta Y_{\text{compensation}} = d_{\text{stock}} - d_{\text{carriage}}$$
+  * Because `xcarriage-sv08_dragonburner_carriage.stl` clamps the belt backing directly against the MGN12H block face ($d_{\text{carriage}} = 0.00\text{ mm}$), $\Delta Y_{\text{compensation}} = d_{\text{stock}} - 0.00 = +d_{\text{stock}}$ (a rearward shift of $+d_{\text{stock}}$).
+
+---
+
+##### 2. 60-Second Bench Caliper Measurement (Zero Gantry Reassembly Required)
+
+You do not need to reassemble your gantry or estimate your belt offset. Measure $\Delta Y_{\text{stock}}$ (`d_stock`) directly on the removed stock Sovol carriage plate at your workbench:
+
+1. **Workbench Setup:** Lay the removed stock metal carriage plate flat on the bench with the rear MGN12H mating surface accessible.
+2. **Locate the Block Mating Datum:** Identify the flat rear surface of the plate that sits directly against the steel MGN12H linear carriage block.
+3. **Seat a Belt Scrap:** Insert a short piece of GT2 belt into the stock sheet-metal belt clip slot in the exact orientation used by the factory.
+4. **Take the Caliper Measurement:**
+   * Using the depth probe or outside jaws of a digital caliper, measure the perpendicular distance from the flat rear MGN12H mating face to the **smooth rear backing of the belt**:
+     $$\Delta Y_{\text{stock}} = d_{\text{stock}}$$
+   * On stock SV08 plates, this measurement consistently falls between **$1.40\text{ mm}$ and $1.60\text{ mm}$** (nominally **$1.4\text{ mm}$**). The physical root cause is the nominal $1.5\text{ mm}$ thickness of Sovol's stamped sheet-metal plate acting as a mechanical standoff.
+5. **Record the Exact Value:** Note your measured value as `d_stock` (for example, `d_stock = 1.4;`).
+   * *Batch Tolerance Note:* Sovol SV08 production runs have slight stamping and bending variations. While $1.4\text{--}1.6\text{ mm}$ is typical, do not guess: use your exact measured caliper value in OpenSCAD to achieve true zero-skew belt parallelism across the entire $350\text{ mm}$ gantry span.
+
+---
+
+##### 3. macOS OpenSCAD Editing & STL Export Workflow
+
+OpenSCAD compiles 3D geometry from human-readable code. Follow these steps on macOS to modify the pulley vectors and export customized STLs.
+
+###### Step 1: Install OpenSCAD on macOS
+Install via Homebrew in Terminal:
+```bash
+brew install --cask openscad
+```
+*(Alternatively, download the official macOS `.dmg` installer from [openscad.org](https://openscad.org) and move OpenSCAD into `/Applications`).*
+
+###### Step 2: Open Mad Mechatronic's `.scad` File
+1. Download the source `.scad` file from [Printables `#1126481`](https://www.printables.com/model/1126481-sovol-sv08-corexy-fix) (under *Files $\rightarrow$ Other Files*).
+2. Launch OpenSCAD and open the downloaded `.scad` file.
+
+###### Step 3: Update the Pulley Offset Vectors
+Locate the pulley offset definitions near the top of the script. Add your measured `d_stock` variable and update all 4 pulley vectors by adding `+ d_stock` to each Y-coordinate:
+
+```openscad
+// ==============================================================================
+// METHOD A: SV08 Minimalistic Dragon Burner X-Carriage Belt Compensation
+// ==============================================================================
+// Set d_stock to your bench caliper measurement (typically 1.4 to 1.6 mm).
+// Adding d_stock shifts the pulleys rearward (+Y in CAD) to match the 0.00 mm belt backing
+// offset of xcarriage-sv08_dragonburner_carriage.stl while preserving the 
+// critical +2.0 mm X-offsets and 1.6 mm front-to-rear tier differential.
+
+d_stock = 1.4; // Replace with your caliper measurement (mm) from stock plate MGN12H face to belt back
+
+ofsRearLeftPulley   = [ 0.2, -1.20 + d_stock ]; // -> [ 0.2,  0.20]
+ofsRearRightPulley  = [-0.3, -1.55 + d_stock ]; // -> [-0.3, -0.15]
+ofsFrontLeftPulley  = [ 2.0, -2.90 + d_stock ]; // -> [ 2.0, -1.50]
+ofsFrontRightPulley = [ 2.0, -3.10 + d_stock ]; // -> [ 2.0, -1.70]
+```
+
+* **Preserved Kinematics:** 
+  * The X-offsets (`+0.2`, `-0.3`, `+2.0`, `+2.0`) are untouched, maintaining the $+2.0\text{ mm}$ correction that makes the belts run dead-parallel to the Y-rails.
+  * The $1.6\text{ mm}$ tier differential between front and rear pulleys ($-2.90 - (-1.20) = -1.70\text{ mm}$; $-3.10 - (-1.55) = -1.55\text{ mm}$) is preserved identically.
+
+###### Step 4: Optional `topThickness` Fastener Adjustment (M4x35 mm vs. M4x40 mm)
+* Mad Mechatronic's standard clamshell joints are designed for **6x $\text{M4}\times 40\text{ mm}$ SHCS** bolts.
+* If you want to reuse the factory Sovol **$\text{M4}\times 35\text{ mm}$** screws instead of sourcing new $\text{M4}\times 40\text{ mm}$ bolts, locate the `topThickness` parameter declaration in the `.scad` script:
+  ```openscad
+  // In Mad Mechatronic's .scad, locate the parameter declaration:
+  // topThickness = 10; // (Default value)
+  //
+  // To reuse stock M4x35 mm bolts, subtract 5 mm directly on this assignment line:
+  topThickness = 10 - 5; // or topThickness = 5; (reduces clamping stack from 40 mm to 35 mm)
+  ```
+* > [!WARNING] **OpenSCAD Variable Scoping Rule**
+  > In OpenSCAD, variables are compile-time constants and cannot be re-assigned imperatively in the same scope. Do **not** append a self-referential line like `topThickness = topThickness - 5;`, which OpenSCAD flags as a recursive definition and evaluates to `undef`. Adjust the initial declaration line directly.
+* If you have purchased the recommended Class 12.9 $\text{M4}\times 40\text{ mm}$ bolts (Section 1.A), leave `topThickness` at its default value.
+
+###### Step 5: Render and Export Each STL
+In OpenSCAD, each component must be isolated and exported individually:
+1. **Part Selection:** Set the `part` selector variable (e.g., `part = 1;` through `part = 5;`) or uncomment the corresponding component module at the bottom of the script (`left_lower_carriage()`, `right_lower_carriage()`, `left_upper_cover()`, `right_upper_cover()`, or `pulley_spacers()`).
+2. **Render (`F6` / `Fn + F6`):** Press **`F6`** (or **`Fn + F6`** on Mac keyboards without dedicated function keys, or click **Design $\rightarrow$ Render**). Wait for the CSG compilation engine to complete (status bar will display *Rendering finished*).
+3. **Export as STL (`F7` / `Fn + F7`):** Press **`F7`** (or **`Fn + F7`**, or click **File $\rightarrow$ Export $\rightarrow$ Export as STL...**). Save the file under its exact filename.
+4. Repeat this compile-and-export sequence for all 5 required parts:
+   * `Left_Lower_Carriage.stl`
+   * `Right_Lower_Carriage.stl`
+   * `Left_Upper_Cover.stl`
+   * `Right_Upper_Cover.stl`
+   * `Pulley_Spacers.stl`
+
+---
+
+##### 4. Slicing, Annealing & Final Assembly Pipeline Integration
+
+Once exported, send your customized STL files directly into the calibrated Fiberon PET-CF17 manufacturing pipeline detailed in Sections 2.B, 2.C, and 3:
+
+1. **OrcaSlicer $0.6\text{ mm}$ Profile & Calibrated Shrinkage:**
+   * Enter your calibrated **XY Shrinkage** value (**`99.50%` to `99.70%`**) obtained from the $100\text{ mm}$ calibration bar (Section 2.C Step 4) into OrcaSlicer *Filament Settings $\rightarrow$ Filament $\rightarrow$ Shrinkage*.
+   * Slice with **4 wall loops** ($2.4\text{ mm}$ solid perimeter thickness), **$40\%$ cubic infill**, and **`Arachne` wall engine** with `Precise Z-Height` enabled (Section 2.B).
+2. **Pre-Anneal M4 Heat-Set Insert Installation:**
+   * Before placing the printed parts in the oven, install all 6x $\text{M4}\times 8\text{ mm}$ brass heat-set inserts into the Lower Carriages using a soldering iron at $265\text{--}275^\circ\text{C}$ (Section 3 Step 1). Installing inserts while the polymer is in its as-printed amorphous state ensures that the subsequent crystallization soak locks the semi-crystalline matrix onto the knurls without melt-quench amorphization.
+3. **Two-Stage Low-Warp Annealing Schedule:**
+   * Anneal the Upper Covers and Lower Carriages together flat on an aluminum plate: Stage 1 stress-relief at **$80^\circ\text{C}$ for 2 hours**, followed by Stage 2 crystallization soak at **$100^\circ\text{C}$ for 10–12 hours**, with gradual oven cooldown to $<40^\circ\text{C}$ (Section 3 Step 2).
+4. **Post-Anneal $5.0\text{ mm}$ Coaxial Hand-Reaming:**
+   * Bolt the annealed Upper Cover and Lower Carriage together using M4 screws and ream the $5.0\text{ mm}$ idler pin bores in a single coaxial pass using a $5.0\text{ mm}$ spiral hand reamer and tap wrench with a drop of IPA (Section 3 Step 3). This relieves circumferential hoop stresses, preventing boss cracking and guaranteeing free-spinning idler bearings under $115\text{ Hz}$ belt tension.
 
 ---
 
@@ -220,7 +372,9 @@ Unlike heat-set inserts (which use heat), hand-reaming is a **cold mechanical fi
 ### Step 5: Route the Belts & Close the Clamshell Covers
 1. Route the upper and lower CoreXY belts around the pulleys inside both XY joints (verify the upper belt and lower belt never cross tiers or rub flanges).
 2. Remove the temporary X-beam screw, place the **Left and Right Upper Covers** over the $5\text{ mm} \times 40\text{ mm}$ dowel pins, and thread in all 6x $\text{M4}\times 40\text{ mm}$ clamshell bolts and the top X-beam mounting screws **finger-tight minus $1/2$ turn**. The assembly should still be able to pivot slightly in yaw ($\theta_z$) for squaring.
-3. Attach the belt ends into the toolhead belt clips with the 2x $\text{M3}$ screws per side.
+3. **Attach the Belt Ends to the Toolhead Carriage:**
+   * **Stock Sovol Metal Plate:** Secure the belt ends into the stock sheet-metal belt clamp clips using the 2x $\text{M3}$ screws per side.
+   * **Minimalistic Dragon Burner Carriage (`xcarriage-sv08_dragonburner_carriage.stl`):** The belts do *not* use external clip screws; their toothed sides seat into the carriage's molded internal GT2 teeth and are clamped directly against the steel MGN12H block face by torquing the 4x $\text{M3}\times 12\text{ mm}$ carriage mounting screws into the block (as detailed in Method A and [CAN Guide Section 4 Step 2](./sovol_sv08_rapido_x_ebb36_can_guide.md)).
    * **Note on Belt Length:** Because eliminating the $1.5\text{--}2.9\text{ mm}$ geometric offset slightly shortens the diagonal belt path, you will likely need to **shorten one or both belts by 1 tooth** ($2\text{ mm}$) at the toolhead clamp so the front tensioners do not bottom out.
 
 ### Step 6: The Mechanical Squaring Lock (Do Not Skip!)

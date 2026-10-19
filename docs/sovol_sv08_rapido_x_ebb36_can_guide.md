@@ -236,6 +236,9 @@ All official **Rapid Burner v8** core STLs, EBB36 Gen2 CAN board mount and prote
     * Molded GT2 belt teeth ($2.0\text{ mm}$ pitch) are located inside the left and right vertical belt pockets between $Y = 10.8\text{ mm}$ and $11.6\text{ mm}$.
     * **The teeth face REARWARD toward the MGN12H bearing block.**
     * When CoreXY belts are seated in the pockets (toothed belt side engaging the printed teeth) and the carriage is screwed down onto the rail block, the steel block acts as the clamp backplate, rigidly trapping the belts in positive mechanical engagement.
+    * > [!IMPORTANT] **CoreXY Belt Geometry Compensation (Method A)**
+    * > Clamping the belt smooth backing directly against the MGN12H block face ($Y = 12.00\text{ mm}$) establishes a **$0.00\text{ mm}$ backing offset**, eliminating the $\sim 1.4\text{--}1.6\text{ mm}$ forward standoff of the stock Sovol sheet-metal plate.
+    * > If pairing this carriage with **Mad Mechatronic's Sovol SV08 CoreXY Fix (`#1126481`)**, do **not** use the upstream pre-rendered STLs unadjusted (which will over-correct in Y). Apply **Method A** as documented in [`docs/sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md`](./sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md): measure your stock plate offset `d_stock` ($1.4\text{--}1.6\text{ mm}$) with bench calipers, add `+ d_stock` to the four pulley Y-offsets (`ofsRearLeftPulley`, `ofsRearRightPulley`, `ofsFrontLeftPulley`, `ofsFrontRightPulley`) in OpenSCAD, and export custom STLs before printing in annealed Fiberon PET-CF17.
   * **Toolhead Fastening Interfaces:**
     * **2× Front M3 Heat-Set Inserts:** Melt two standard short M3 heat-set inserts into the front bores ($X = \pm 12.5\text{ mm}, Z = 5.0\text{ mm}$) to receive the two **M3×12 mm BHCS/SHCS** mounting bolts from the Rapid Burner v8 cowl (`Cowl_NoProbe.stl`).
     * **1× Rear Rigidifying Screw:** A 5th **M3×20 mm BHCS/SHCS** enters through the rear counterbore at the top center ($X = 0.0\text{ mm}, Z = 15.3\text{ mm}$) and threads forward into the captured **M3 square/hex nut** inside [`Orbiter2_Extruder_Mount.stl`](../3D%20Files/Orbiter2_Extruder_Mount.stl) to eliminate toolhead rocking.
@@ -302,6 +305,7 @@ All official **Rapid Burner v8** core STLs, EBB36 Gen2 CAN board mount and prote
    * Insert **four M3×12 mm SHCS** from the front through the four counterbores ($X = \pm 10\text{ mm}, Z = \pm 10\text{ mm}$).
    * Thread them directly into the four tapped M3 holes of the steel MGN12H block and tighten progressively in a cross pattern.
    * **Clamping Action:** When tightened down, the flat steel face of the MGN12H block acts as a continuous clamp plate against the back of the belts, trapping both CoreXY belts with zero slip.
+   * **CoreXY Belt Alignment Check (Method A):** With the belt backs clamped at $Y = 12.00\text{ mm}$ ($0.00\text{ mm}$ backing offset against the MGN12H block face), verify your gantry XY joints were printed using **Method A** (`+ d_stock` OpenSCAD offset compensation) from Section 2.A of the [Gantry Rebuild & Titanium X-Beam Prep Guide](./sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md) so the CoreXY belt paths run 100% parallel to the X-axis and Y-rails with zero racking or flange rub.
 
 ### Step 3: Rapido X Hotend Mount Prep & Nozzle Seating
 1. **Hotend Mount Heat-Set Inserts:**

@@ -1428,6 +1428,101 @@ def test_master_commissioning_guide_completeness():
         log_fail("Commissioning guide missing OrcaSlicer START_PRINT integration")
     log_pass("Complete 9-phase commissioning sequence and slicer integration verified.")
 
+def test_gantry_rebuild_method_a_completeness():
+    print("\n--- Test Suite 14: Gantry Rebuild & CoreXY Method A Validation ---")
+    gantry_doc = os.path.join(DOCS_DIR, "sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md")
+    if not os.path.exists(gantry_doc):
+        log_fail(f"Gantry rebuild guide missing: {gantry_doc}")
+    
+    with open(gantry_doc, "r", encoding="utf-8") as f:
+        content = f.read()
+    
+    # 1. Method A header & carriage reference
+    if "Method A" not in content:
+        log_fail("Gantry rebuild guide missing 'Method A' section")
+    if "xcarriage-sv08_dragonburner_carriage.stl" not in content:
+        log_fail("Gantry rebuild guide missing 'xcarriage-sv08_dragonburner_carriage.stl' reference")
+    log_pass("Method A and Minimalistic Dragon Burner X-Carriage references verified.")
+
+    # 2. OpenSCAD parameter offsets and d_stock math
+    required_scad_symbols = [
+        "ofsRearLeftPulley",
+        "ofsRearRightPulley",
+        "ofsFrontLeftPulley",
+        "ofsFrontRightPulley",
+        "d_stock",
+    ]
+    for sym in required_scad_symbols:
+        if sym not in content:
+            log_fail(f"Gantry rebuild guide missing OpenSCAD parameter: '{sym}'")
+    
+    # Check exact mathematical vector expressions
+    expected_vectors = [
+        "[ 0.2, -1.20 + d_stock ]",
+        "[-0.3, -1.55 + d_stock ]",
+        "[ 2.0, -2.90 + d_stock ]",
+        "[ 2.0, -3.10 + d_stock ]",
+    ]
+    for vec in expected_vectors:
+        if vec not in content:
+            log_fail(f"Gantry rebuild guide missing expected OpenSCAD vector offset: '{vec}'")
+    log_pass("OpenSCAD pulley offset parameters and exact mathematical vector offsets verified.")
+
+    # 3. Kinematic explanation, over-correction in Y & generalized formula
+    if "over-correction in Y" not in content:
+        log_fail("Gantry rebuild guide missing 'over-correction in Y' kinematic explanation")
+    if r"d_{\text{stock}} - d_{\text{carriage}}" not in content:
+        log_fail("Gantry rebuild guide missing generalized carriage offset formula (d_{stock} - d_{carriage})")
+    if "60-Second Bench Caliper Measurement" not in content or "mating" not in content:
+        log_fail("Gantry rebuild guide missing bench caliper measurement instructions")
+    log_pass("Kinematic over-correction explanation, generalized formula, and bench caliper measurement verified.")
+
+    # 4. OpenSCAD export workflow, macOS setup, and optional fasteners
+    if "brew install --cask openscad" not in content or "openscad.org" not in content:
+        log_fail("Gantry rebuild guide missing macOS OpenSCAD installation instructions")
+    if "F6" not in content or "F7" not in content:
+        log_fail("Gantry rebuild guide missing OpenSCAD F6/F7 render/export shortcuts")
+    if "topThickness" not in content:
+        log_fail("Gantry rebuild guide missing topThickness fastener adjustment")
+    
+    # Check all 5 required exported STL parts
+    required_stls = [
+        "Left_Lower_Carriage.stl",
+        "Right_Lower_Carriage.stl",
+        "Left_Upper_Cover.stl",
+        "Right_Upper_Cover.stl",
+        "Pulley_Spacers.stl",
+    ]
+    for stl in required_stls:
+        if stl not in content:
+            log_fail(f"Gantry rebuild guide missing exported STL part: '{stl}'")
+    log_pass("macOS OpenSCAD installation, F6/F7 render shortcuts, topThickness, and all 5 exported STLs verified.")
+
+    # 5. Calibrated post-anneal PET-CF17 shrinkage pipeline & gantry reassembly
+    if "PET-CF17" not in content or "99.50%" not in content or "hand-reaming" not in content:
+        log_fail("Gantry rebuild guide missing PET-CF17 99.50%-99.70% shrinkage or hand-reaming integration")
+    if ("80°C" not in content and "80^\\circ" not in content) or ("100°C" not in content and "100^\\circ" not in content):
+        log_fail("Gantry rebuild guide missing two-stage annealing schedule (80°C / 100°C)")
+    if "calibration bar" not in content or "100" not in content:
+        log_fail("Gantry rebuild guide missing 100 mm shrinkage calibration bar guidance")
+    if "before annealing" not in content and "BEFORE Annealing" not in content:
+        log_fail("Gantry rebuild guide missing pre-anneal heat-set insert installation guidance")
+    log_pass("Calibrated post-anneal PET-CF17 shrinkage, two-stage annealing, and hand-reaming pipeline verified.")
+
+    # 6. Dual cross-references in CAN guide (Section 3.4 and Section 4 Step 2)
+    can_doc = os.path.join(DOCS_DIR, "sovol_sv08_rapido_x_ebb36_can_guide.md")
+    if not os.path.exists(can_doc):
+        log_fail(f"CAN guide missing: {can_doc}")
+    with open(can_doc, "r", encoding="utf-8") as f:
+        can_content = f.read()
+    if "Method A" not in can_content or "sovol_sv08_gantry_rebuild_and_titanium_x_beam_prep_guide-3.md" not in can_content:
+        log_fail("CAN guide missing Method A cross-reference to gantry rebuild guide")
+    if "CoreXY Belt Geometry Compensation (Method A)" not in can_content:
+        log_fail("CAN guide missing Section 3.4 Method A callout")
+    if "CoreXY Belt Alignment Check (Method A)" not in can_content:
+        log_fail("CAN guide missing Section 4 Step 2 Method A callout")
+    log_pass("CAN guide verified containing dual Method A cross-reference callouts (Section 3.4 & Section 4 Step 2).")
+
 def main():
     print("=" * 70)
     print("SOVOL SV08 SMART FILAMENT UPGRADE - AUTOMATED VERIFICATION SUITE")
@@ -1446,8 +1541,9 @@ def main():
         test_klipperscreen_configuration()
         test_modular_lcd_and_audio_decoupling()
         test_master_commissioning_guide_completeness()
+        test_gantry_rebuild_method_a_completeness()
         print("\n" + "=" * 70)
-        print("ALL 13 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
+        print("ALL 14 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
         print("=" * 70)
         return 0
     except TestFailure as e:
