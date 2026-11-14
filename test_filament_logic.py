@@ -1435,5 +1435,337 @@ class TestFilamentLogicDeep(unittest.TestCase):
         out_unload = self.render_macro(self.smart_macros, "UNLOAD_FILAMENT", {"TEMP": "375"})
         self.assertIn("M109 S360", out_unload, "UNLOAD_FILAMENT must clamp requested temp to 360C")
 
+# =====================================================================
+# 27. Sovol SV08 Max Chamber Heater & Carbon Filtration Unit Tests
+# =====================================================================
+
+class TestChamberHeaterLogic(unittest.TestCase):
+    """
+    Exhaustive verification of Sovol SV08 Max Chamber Heater, Carbon Filtration,
+    15A staged heating interlocks, active venting, and print lifecycle automation.
+    """
+    def setUp(self):
+        self.env = create_klipper_jinja_env()
+        self.chamber_macros = extract_macro_gcodes(os.path.join(CONFIG_DIR, "chamber_heater.cfg"))
+        self.macro_macros = extract_macro_gcodes(os.path.join(CONFIG_DIR, "Macro.cfg"))
+        self.chamber_delayed = extract_delayed_gcodes(os.path.join(CONFIG_DIR, "chamber_heater.cfg"))
+        self.printer = MockPrinter()
+        
+        # Ensure chamber hardware objects are registered on MockPrinter
+        self.printer.chamber = type("ChamberHeater", (), {"temperature": 25.0, "target": 0.0})()
+        self.printer.chamber_filter = type("Fan", (), {"speed": 0.0})()
+        self.printer.chamber_core = type("ChamberCoreSensor", (), {"temperature": 30.0})()
+        self.printer._dict_access["heater_generic chamber"] = self.printer.chamber
+        self.printer._dict_access["fan_generic chamber_filter"] = self.printer.chamber_filter
+        self.printer._dict_access["temperature_sensor chamber_core"] = self.printer.chamber_core
+        self.printer._dict_access["gcode_macro _CHAMBER_VARS"] = type("ChamberVars", (), {
+            "target_temp": 0.0,
+            "fan_speed": 1.0,
+            "is_scrubbing": False,
+            "scrub_duration": 600
+        })()
+
+    def render_chamber_macro(self, macro_dict, name, params=None, chamber_target=0.0, chamber_temp=25.0,
+                             chamber_filter_speed=0.0, bed_target=None, bed_temp=None, filament_type=None,
+                             state="Prepare", printing_state="standby"):
+        if params is None:
+            params = {}
+        template = self.env.from_string(macro_dict[name])
+        self.printer.chamber.target = float(chamber_target)
+        self.printer.chamber.temperature = float(chamber_temp)
+        self.printer.chamber_filter.speed = float(chamber_filter_speed)
+        self.printer._dict_access["gcode_macro _CHAMBER_VARS"].target_temp = float(chamber_target)
+        self.printer._dict_access["gcode_macro _CHAMBER_VARS"].fan_speed = float(chamber_filter_speed)
+        self.printer.print_stats.state = printing_state
+        if bed_target is not None:
+            self.printer.heater_bed.target = float(bed_target)
+        if bed_temp is not None:
+            self.printer.heater_bed.temperature = float(bed_temp)
+        if filament_type is not None:
+            self.printer.save_variables.variables["active_filament_type"] = str(filament_type)
+        context = {
+            "printer": self.printer,
+            "params": params,
+            "state": state,
+            "action_respond_info": lambda msg: f"// RESPOND: {msg}",
+            "action_emergency_stop": lambda msg: f"!! STOP: {msg}",
+            "rawparams": " ".join(f"{k}={v}" for k, v in params.items())
+        }
+        return template.render(context)
+
+    # -------------------------------------------------------------
+    # 1. SET_CHAMBER & Parameter Clamping Tests
+    # -------------------------------------------------------------
+    def test_set_chamber_normal_and_params(self):
+        out = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "55", "FAN_SPEED": "0.8"})
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=55.0", out)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0.8", out)
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=55.0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=fan_speed VALUE=0.8", out)
+
+    def test_set_chamber_upper_clamp_70c(self):
+        # Target above 70C must be strictly clamped to 70.0C max safe operating limit
+        out = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "85"})
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=70.0", out)
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=70.0", out)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=1.0", out)
+
+    def test_set_chamber_negative_clamp_0c(self):
+        # Negative target must be clamped to 0.0C and shut off heating element
+        out = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "-15"})
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=0.0", out)
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out)
+
+    def test_set_chamber_min_fan_speed_floor_20_percent(self):
+        # Fan speed < 0.20 when heating must be clamped up to 0.20 to guarantee PTC airflow
+        out = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "45", "FAN_SPEED": "0.05"})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0.2", out, "Fan must be clamped to minimum 0.20 floor")
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=fan_speed VALUE=0.2", out)
+
+    def test_set_chamber_zero_with_stop_fan(self):
+        # TARGET=0 without STOP_FAN=1 leaves fan running for convective cooling
+        out_no_stop = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "0"})
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out_no_stop)
+        self.assertNotIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out_no_stop)
+
+        # TARGET=0 with STOP_FAN=1 shuts down circulation fan
+        out_stop = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "0", "STOP_FAN": "1"})
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out_stop)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out_stop)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=fan_speed VALUE=0.0", out_stop)
+
+        # TARGET=0 with FAN=0 or SPEED=0 alias shuts down circulation fan
+        out_fan_zero = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "0", "FAN": "0"})
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out_fan_zero)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out_fan_zero)
+
+        out_speed_zero = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "0", "SPEED": "0"})
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out_speed_zero)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out_speed_zero)
+
+        # TARGET=0 with FAN_SPEED=0 also shuts down circulation fan
+        out_fan_zero = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER", {"TARGET": "0", "FAN_SPEED": "0"})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out_fan_zero)
+
+    def test_set_chamber_temperature_alias(self):
+        # Backward-compatible alias forwards parameters directly to SET_CHAMBER
+        out = self.render_chamber_macro(self.chamber_macros, "SET_CHAMBER_TEMPERATURE", {"TARGET": "60"})
+        self.assertIn("SET_CHAMBER", out)
+        self.assertIn("TARGET=60", out)
+
+    # -------------------------------------------------------------
+    # 2. M141 & M191 Slicer Command Tests
+    # -------------------------------------------------------------
+    def test_m141_setpoint_forwarding(self):
+        out_s = self.render_chamber_macro(self.chamber_macros, "M141", {"S": "55"})
+        self.assertIn("SET_CHAMBER TARGET=55.0", out_s)
+
+        out_p = self.render_chamber_macro(self.chamber_macros, "M141", {"P": "40"})
+        self.assertIn("SET_CHAMBER TARGET=40.0", out_p)
+
+        out_default = self.render_chamber_macro(self.chamber_macros, "M141", {})
+        self.assertIn("SET_CHAMBER TARGET=0.0", out_default)
+
+    def test_m191_wait_loop_invocation(self):
+        out = self.render_chamber_macro(self.chamber_macros, "M191", {"S": "50"})
+        self.assertIn("SET_CHAMBER TARGET=50.0", out)
+        self.assertIn('TEMPERATURE_WAIT SENSOR="heater_generic chamber" MINIMUM=48.5 MAXIMUM=55.0', out)
+
+    def test_m191_zero_setpoint_no_wait(self):
+        out = self.render_chamber_macro(self.chamber_macros, "M191", {"S": "0"})
+        self.assertIn("SET_CHAMBER TARGET=0.0", out)
+        self.assertNotIn("TEMPERATURE_WAIT", out, "M191 S0 must not wait")
+
+    def test_m191_clamped_bounds_wait(self):
+        out = self.render_chamber_macro(self.chamber_macros, "M191", {"S": "85"})
+        self.assertIn("SET_CHAMBER TARGET=70.0", out)
+        self.assertIn('TEMPERATURE_WAIT SENSOR="heater_generic chamber" MINIMUM=68.5 MAXIMUM=75.0', out)
+
+    # -------------------------------------------------------------
+    # 3. SCRUB_CHAMBER & Delayed Gcode Timer Tests
+    # -------------------------------------------------------------
+    def test_scrub_chamber_default_scheduling(self):
+        out = self.render_chamber_macro(self.chamber_macros, "SCRUB_CHAMBER", {})
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=0.0", out)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=1.0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=is_scrubbing VALUE=True", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=scrub_duration VALUE=600", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=600", out)
+
+    def test_scrub_chamber_custom_params_and_clamping(self):
+        out = self.render_chamber_macro(self.chamber_macros, "SCRUB_CHAMBER", {"DURATION": "15", "SPEED": "0.7"})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0.7", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=900", out)
+
+        out_min = self.render_chamber_macro(self.chamber_macros, "SCRUB_CHAMBER", {"DURATION": "0", "SPEED": "1.5"})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=1.0", out_min)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=60", out_min, "Minimum duration is 1 minute")
+
+    def test_scrub_chamber_timer_delayed_gcode(self):
+        out = self.render_chamber_macro(self.chamber_delayed, "_SCRUB_CHAMBER_TIMER", {})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=fan_speed VALUE=0.0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=is_scrubbing VALUE=False", out)
+        self.assertIn("BEEP COUNT=2 DUR=150", out)
+
+    # -------------------------------------------------------------
+    # 4. START_CHAMBER_FILTER & STOP_CHAMBER_FILTER Tests
+    # -------------------------------------------------------------
+    def test_start_chamber_filter_speed_and_clamping(self):
+        out_def = self.render_chamber_macro(self.chamber_macros, "START_CHAMBER_FILTER", {})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=1.0", out_def)
+
+        out_custom = self.render_chamber_macro(self.chamber_macros, "START_CHAMBER_FILTER", {"SPEED": "0.65"})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0.65", out_custom)
+
+        out_clamped = self.render_chamber_macro(self.chamber_macros, "START_CHAMBER_FILTER", {"SPEED": "1.4"})
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=1.0", out_clamped)
+
+    def test_stop_chamber_filter_interlock_shuts_off_active_heater(self):
+        # Stopping filter fan when chamber heater is active MUST shut off heater to protect PTC module
+        out = self.render_chamber_macro(self.chamber_macros, "STOP_CHAMBER_FILTER", {}, chamber_target=50.0)
+        self.assertIn("Warning: Chamber heater is active", out)
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=0.0", out)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=0", out)
+
+    def test_stop_chamber_filter_heater_already_off(self):
+        out = self.render_chamber_macro(self.chamber_macros, "STOP_CHAMBER_FILTER", {}, chamber_target=0.0)
+        self.assertNotIn("Warning: Chamber heater is active", out)
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out)
+
+    # -------------------------------------------------------------
+    # 5. END_PRINT Automated VOC Scrubbing Tests
+    # -------------------------------------------------------------
+    def test_end_print_voc_scrub_engineering_materials(self):
+        # Engineering and composite materials must automatically trigger 10-minute carbon air scrub
+        for mat in ["PET-CF", "PA612-CF", "ABS", "ASA", "PC"]:
+            out = self.render_chamber_macro(self.macro_macros, "END_PRINT", {}, filament_type=mat, bed_target=100, bed_temp=100)
+            self.assertIn("SCRUB_CHAMBER DURATION=10 SPEED=1.0", out, f"END_PRINT must trigger SCRUB_CHAMBER for {mat}")
+            self.assertNotIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out, f"chamber_filter must NOT be stopped immediately for {mat}")
+
+    def test_end_print_voc_scrub_high_bed_temp_or_active_chamber(self):
+        # Bed temp >= 90C or active chamber target must trigger scrub regardless of material name
+        out_bed = self.render_chamber_macro(self.macro_macros, "END_PRINT", {}, filament_type="Generic", bed_target=100, bed_temp=95)
+        self.assertIn("SCRUB_CHAMBER DURATION=10 SPEED=1.0", out_bed)
+
+        out_ch = self.render_chamber_macro(self.macro_macros, "END_PRINT", {}, filament_type="Generic", bed_target=60, bed_temp=60, chamber_target=50)
+        self.assertIn("SCRUB_CHAMBER DURATION=10 SPEED=1.0", out_ch)
+
+    def test_end_print_voc_scrub_skipped_for_low_temp_materials(self):
+        # Standard low-temp materials at modest bed temps skip scrub and shut off filter fan immediately
+        for mat, bed in [("PLA", 60), ("PETG", 75), ("TPU", 50)]:
+            out = self.render_chamber_macro(self.macro_macros, "END_PRINT", {}, filament_type=mat, bed_target=bed, bed_temp=bed, chamber_target=0)
+            self.assertNotIn("SCRUB_CHAMBER", out, f"SCRUB_CHAMBER must NOT be called for {mat}")
+            self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out, f"chamber_filter must be stopped for {mat}")
+
+    def test_end_print_universal_chamber_heater_disarm(self):
+        out = self.render_chamber_macro(self.macro_macros, "END_PRINT", {}, filament_type="PLA", bed_target=60, bed_temp=60)
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=0.0", out)
+
+    # -------------------------------------------------------------
+    # 6. START_PRINT Staged Heating & Active Venting Tests
+    # -------------------------------------------------------------
+    def test_start_print_staged_heating_interlock_order(self):
+        # Staged heating: chamber heater MUST be disarmed before bed heats, and energized only AFTER bed reaches target
+        out = self.render_chamber_macro(self.macro_macros, "START_PRINT", {
+            "EXTRUDER": "260",
+            "BED": "100",
+            "CHAMBER": "55",
+            "MATERIAL": "ABS"
+        }, bed_target=0, bed_temp=25)
+        ch_off_pos = out.find("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0")
+        bed_heat_pos = out.find("M190 S100")
+        ch_on_pos = out.find("SET_CHAMBER TARGET=55")
+        self.assertNotEqual(ch_off_pos, -1, "Chamber heater must be disarmed before bed heating")
+        self.assertNotEqual(bed_heat_pos, -1, "Bed must heat to target (M190 S100)")
+        self.assertNotEqual(ch_on_pos, -1, "Chamber must be energized after bed reaches target")
+        self.assertLess(ch_off_pos, bed_heat_pos, "Chamber off must precede bed heating")
+        self.assertLess(bed_heat_pos, ch_on_pos, "Bed heating must precede chamber energization")
+
+    def test_start_print_chamber_soak_timer(self):
+        out = self.render_chamber_macro(self.macro_macros, "START_PRINT", {
+            "EXTRUDER": "260",
+            "BED": "100",
+            "CHAMBER": "55",
+            "SOAK": "12",
+            "MATERIAL": "ABS"
+        })
+        self.assertIn("G4 P720000", out, "Must hold for 12min soak (12 * 60,000 = 720,000 ms)")
+
+    def test_start_print_active_venting_pla_tpu(self):
+        # PLA and TPU require active chamber venting (fan3 at 30%) to prevent cold-zone heat creep
+        out_pla = self.render_chamber_macro(self.macro_macros, "START_PRINT", {"EXTRUDER": "210", "BED": "60", "MATERIAL": "PLA"})
+        self.assertIn("SET_FAN_SPEED FAN=fan3 SPEED=0.30", out_pla, "PLA must enable active venting fan3 at 30%")
+
+        out_tpu = self.render_chamber_macro(self.macro_macros, "START_PRINT", {"EXTRUDER": "220", "BED": "50", "MATERIAL": "TPU"})
+        self.assertIn("SET_FAN_SPEED FAN=fan3 SPEED=0.30", out_tpu, "TPU must enable active venting fan3 at 30%")
+
+        out_inferred = self.render_chamber_macro(self.macro_macros, "START_PRINT", {"EXTRUDER": "210", "BED": "60"})
+        self.assertIn("SET_FAN_SPEED FAN=fan3 SPEED=0.30", out_inferred, "Inferred PLA must enable active venting fan3 at 30%")
+
+    def test_start_print_active_venting_disabled_for_engineering_materials(self):
+        for mat in ["ABS", "ASA", "PC", "PET-CF", "PA612-CF"]:
+            out = self.render_chamber_macro(self.macro_macros, "START_PRINT", {"EXTRUDER": "280", "BED": "100", "MATERIAL": mat})
+            self.assertIn("SET_FAN_SPEED FAN=fan3 SPEED=0.0", out, f"fan3 must be shut off for {mat}")
+
+    # -------------------------------------------------------------
+    # 7. CANCEL_PRINT & _IDLE_TIMEOUT Disarm Tests
+    # -------------------------------------------------------------
+    def test_cancel_print_chamber_disarm_and_timer_cleanup(self):
+        out = self.render_chamber_macro(self.macro_macros, "CANCEL_PRINT", {})
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=0.0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=is_scrubbing VALUE=False", out)
+
+    def test_idle_timeout_complete_thermal_and_fan_disarm(self):
+        out = self.render_chamber_macro(self.macro_macros, "_IDLE_TIMEOUT", {}, printing_state="standby")
+        self.assertIn("M84", out)
+        self.assertIn("TURN_OFF_HEATERS", out)
+        self.assertIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=target_temp VALUE=0.0", out)
+        self.assertIn("SET_GCODE_VARIABLE MACRO=_CHAMBER_VARS VARIABLE=is_scrubbing VALUE=False", out)
+        self.assertIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out)
+        self.assertIn("SET_FAN_SPEED FAN=fan3 SPEED=0", out)
+        self.assertIn("UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=0", out)
+
+    def test_idle_timeout_paused_preserves_chamber_and_fans(self):
+        out = self.render_chamber_macro(self.macro_macros, "_IDLE_TIMEOUT", {}, printing_state="paused")
+        self.assertIn("No operations in 10min!", out)
+        self.assertNotIn("SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0", out, "Paused timeout must preserve chamber heater")
+        self.assertNotIn("SET_FAN_SPEED FAN=chamber_filter SPEED=0", out, "Paused timeout must preserve chamber filter")
+
+    def test_chamber_hardware_and_can_declarations(self):
+        cfg_path = os.path.join(CONFIG_DIR, "chamber_heater.cfg")
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg_text = f.read()
+        self.assertIn("[mcu hot_mcu]", cfg_text)
+        self.assertIn("canbus_uuid:", cfg_text)
+        self.assertIn("heater_pin: hot_mcu:PA0", cfg_text)
+        self.assertIn("sensor_pin: hot_mcu:PA5", cfg_text)
+        self.assertIn("[temperature_sensor chamber_core]", cfg_text)
+        self.assertIn("sensor_pin: hot_mcu:PA4", cfg_text)
+        self.assertIn("pin: hot_mcu:PA1", cfg_text)
+        for bad in ["PE12", "PC4", "PB0"]:
+            self.assertNotIn(bad, cfg_text, f"{bad} must not appear in chamber_heater.cfg")
+
+        doc_path = os.path.join(os.path.dirname(CONFIG_DIR), "docs", "sovol_sv08_max_chamber_heater_wiring_guide.md")
+        with open(doc_path, "r", encoding="utf-8") as f:
+            doc_text = f.read()
+        for bad in ["PE12", "PC4", "PB0"]:
+            self.assertNotIn(bad, doc_text, f"{bad} must not appear in wiring guide")
+        self.assertIn("hot_mcu:PA0", doc_text)
+        self.assertIn("hot_mcu:PA5", doc_text)
+        self.assertIn("hot_mcu:PA4", doc_text)
+        self.assertIn("hot_mcu:PA1", doc_text)
+        self.assertIn("High-Z Stub Node", doc_text)
+        self.assertIn("40", doc_text)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

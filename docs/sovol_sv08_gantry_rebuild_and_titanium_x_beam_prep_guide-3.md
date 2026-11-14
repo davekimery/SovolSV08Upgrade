@@ -288,6 +288,12 @@ Use these exact $0.6\text{ mm}$ nozzle adjustments in OrcaSlicer:
 
 **Yes—if your SV08 is enclosed, you SHOULD anneal PET-CF17.** Here is the engineering breakdown of why annealing is necessary and why its shrinkage will **not** ruin your belt geometry fix if done in the right order:
 
+> ### 🛑 Critical Warning: Chamber Heater Operation Requires Annealed PET-CF17
+> If your SV08 is equipped with the **Sovol SV08 Max Chamber Heater Module** and an acrylic enclosure operating at 55°C–65°C chamber temperatures:
+> - **Unannealed Fiberon PET-CF17** has a Heat Deflection Temperature (HDT) of only $\approx 75^\circ\text{C}$. Under continuous static belt tension ($115\text{ Hz}$, $\approx 60\text{ N}$ tensile load), unannealed XY joint clamshells and idler mounts will suffer viscoelastic creep, leading to belt misalignment and gantry racking.
+> - **Two-Stage Annealing** ($80^\circ\text{C} \rightarrow 100^\circ\text{C}$ with M4 inserts installed) increases HDT to $\approx 150^\circ\text{C}$, completely preventing thermal creep under high chamber temperatures.
+> - Consult [`docs/enclosure_thermal_and_venting_analysis.md`](./enclosure_thermal_and_venting_analysis.md) for thermal equilibrium curves and component temperature limits.
+
 1. **Why Unannealed PET-CF17 Creeps in an Enclosed Gantry:**
    * As printed, PET-CF17 is largely amorphous, with a glass transition temperature ($T_g$) of **$79.3^\circ\text{C}$** and an unannealed $1.8\text{ MPa}$ Heat Deflection Temperature (HDT) of **$\sim 71.8^\circ\text{C}$**.
    * At the top of an enclosed SV08 chamber printing ABS/ASA/PC, air temperatures hit $55\text{--}65^\circ\text{C}$ and stepper/radiant heat pushes the XY joints close to $65\text{--}70^\circ\text{C}$. Under constant $115\text{ Hz}$ belt tension ($\sim 56\text{ N}$ resultant vector force on each idler pin), an unannealed PET-CF part will undergo **in-situ cold crystallization and viscoelastic creep while under load**, permanently tilting the pins toward the belt pull.

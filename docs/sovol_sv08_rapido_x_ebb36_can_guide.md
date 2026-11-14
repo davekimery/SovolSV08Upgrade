@@ -387,6 +387,13 @@ HakunaMatata's [`Old/dragon_burner_carto_probe.stl`](../3D%20Files/Old/dragon_bu
 
 ## 5. High-Power Electrical & Dual-CAN Architecture
 
+> ### ⚠️ Chamber Heating vs. Toolhead Electrical Domain Separation
+> The Sovol SV08 toolhead operates over a dedicated CAN umbilical (`can0` via BTT U2C V2.1) powering the 120W Phaetus Rapido X heater (5.0A at 24V DC).
+> The **Sovol SV08 Max Chamber Heater Module** operates on an entirely distinct power domain (110V/220V Mains AC switched via a DC-AC Solid State Relay).
+> - **Toolhead Fans:** `[fan]` (native part cooling on `can0:PA0`) and `[heater_fan hotend_fan]` (3010 heatsink fan on `can0:PA1`).
+> - **Chamber Fans:** `[fan_generic fan3]` (chassis rear exhaust on SV08 mainboard pin `PA2`) and `[fan_generic chamber_filter]` (internal recirculating 5015 fan).
+> For complete wiring schematics, grounding protocols, and SSR pinouts, consult [`docs/sovol_sv08_max_chamber_heater_wiring_guide.md`](./sovol_sv08_max_chamber_heater_wiring_guide.md).
+
 The Rapido X features a **120W** ceramic core. At 24V, this draws a continuous current load of **5.0A**:
 
 $$I = \frac{P}{V} = \frac{120\text{ W}}{24\text{ V}} = 5.00\text{ A}$$
@@ -437,6 +444,8 @@ $$I = \frac{P}{V} = \frac{120\text{ W}}{24\text{ V}} = 5.00\text{ A}$$
 Update your `printer.cfg` with the following configuration sections.
 
 ### Step 1: Toolhead Microcontrollers & Sensors
+
+> Chamber heating definitions and carbon filtration macros are isolated in a dedicated modular configuration file `config/chamber_heater.cfg` included via `[include chamber_heater.cfg]` in `config/printer.cfg`.
 
 ```ini
 # BTT EBB36 Toolhead MCU

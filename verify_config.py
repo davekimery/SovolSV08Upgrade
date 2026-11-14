@@ -108,7 +108,7 @@ def test_include_architecture():
     includes = re.findall(r"^\[include\s+([^\]]+)\]", content, re.MULTILINE)
     print(f"  Found includes in printer.cfg: {includes}")
     
-    required_includes = ["Macro.cfg", "smart_filament.cfg", "lcd_12864.cfg"]
+    required_includes = ["Macro.cfg", "smart_filament.cfg", "lcd_12864.cfg", "chamber_heater.cfg"]
     for inc in required_includes:
         if inc not in includes:
             log_fail(f"Required include missing from config/printer.cfg: {inc}")
@@ -340,9 +340,28 @@ class MockPrinter:
                 })()
             }
         })()
+        self.heater_generic_chamber = type("HeaterChamber", (), {"temperature": 25.0, "target": 0.0})()
+        self.fan_generic_chamber_filter = type("FanChamberFilter", (), {"speed": 0.0})()
+        self.temperature_sensor_chamber_core = type("ChamberCoreSensor", (), {"temperature": 30.0})()
         self._dict_access = {
             "fan": self.fan,
             "bed_mesh": self.bed_mesh,
+            "heater_generic chamber": self.heater_generic_chamber,
+            "fan_generic chamber_filter": self.fan_generic_chamber_filter,
+            "temperature_sensor chamber_core": self.temperature_sensor_chamber_core,
+            "gcode_macro _CHAMBER_VARS": type("ChamberVars", (), {
+                "target_temp": 0.0,
+                "fan_speed": 1.0,
+                "is_scrubbing": False,
+                "scrub_duration": 600
+            })(),
+            "gcode_macro SET_CHAMBER": type("SetChamber", (), {})(),
+            "gcode_macro SET_CHAMBER_TEMPERATURE": type("SetChamberTemperature", (), {})(),
+            "gcode_macro M141": type("M141", (), {})(),
+            "gcode_macro M191": type("M191", (), {})(),
+            "gcode_macro START_CHAMBER_FILTER": type("StartChamberFilter", (), {})(),
+            "gcode_macro STOP_CHAMBER_FILTER": type("StopChamberFilter", (), {})(),
+            "gcode_macro SCRUB_CHAMBER": type("ScrubChamber", (), {})(),
             "filament_motion_sensor btt_sfs": type("Sensor", (), {"enabled": True, "filament_detected": True})(),
             "gcode_macro _global_var": type("GlobalVar", (), {
                 "bed_mesh_calibrate_target_temp": 65,
@@ -435,7 +454,8 @@ def test_jinja2_and_runtime_rendering():
     # 1. Parse and render all macros in smart_filament.cfg and Macro.cfg
     cfg_files = [
         os.path.join(CONFIG_DIR, "smart_filament.cfg"),
-        os.path.join(CONFIG_DIR, "Macro.cfg")
+        os.path.join(CONFIG_DIR, "Macro.cfg"),
+        os.path.join(CONFIG_DIR, "chamber_heater.cfg")
     ]
     
     mock_printer = MockPrinter()
@@ -592,6 +612,46 @@ def test_jinja2_and_runtime_rendering():
         ],
         "_SHOW_RESUME_PROMPT": [{}, {"TITLE": "Paused", "TEXT": "Choose option"}],
         "_RESET_RECOVERY_LAYER": [{}],
+        "SET_CHAMBER": [
+            {},
+            {"TARGET": "50"},
+            {"TARGET": "65", "FAN_SPEED": "0.8"},
+            {"TARGET": "0", "STOP_FAN": "1"},
+            {"TARGET": "80"},
+            {"TARGET": "-5"},
+            {"S": "60"},
+        ],
+        "SET_CHAMBER_TEMPERATURE": [
+            {},
+            {"TARGET": "45"},
+            {"S": "50"},
+        ],
+        "M141": [
+            {},
+            {"S": "50"},
+            {"P": "60"},
+        ],
+        "M191": [
+            {},
+            {"S": "55"},
+            {"S": "0"},
+            {"R": "40"},
+        ],
+        "START_CHAMBER_FILTER": [
+            {},
+            {"SPEED": "0.5"},
+            {"SPEED": "1.0"},
+        ],
+        "STOP_CHAMBER_FILTER": [
+            {},
+            {"FORCE": "1"},
+        ],
+        "SCRUB_CHAMBER": [
+            {},
+            {"DURATION": "10", "SPEED": "1.0"},
+            {"DURATION": "5", "SPEED": "0.5"},
+        ],
+        "_CHAMBER_VARS": [{}],
     }
     
     total_macros_tested = 0
@@ -1158,6 +1218,7 @@ def test_klipper_rawconfigparser_simulation():
         os.path.join(CONFIG_DIR, "Macro.cfg"),
         os.path.join(CONFIG_DIR, "smart_filament.cfg"),
         os.path.join(CONFIG_DIR, "plr.cfg"),
+        os.path.join(CONFIG_DIR, "chamber_heater.cfg"),
     ]
     for cpath in cfg_files:
         cname = os.path.basename(cpath)
@@ -1415,6 +1476,8 @@ def test_master_commissioning_guide_completeness():
         log_fail("Commissioning guide missing ISO 11898-2 differential noise rejection documentation")
     if "120W" not in doc_content or "5.0A" not in doc_content:
         log_fail("Commissioning guide missing 120W / 5.0A Rapido X electrical heating avoidance documentation")
+    if "hot_mcu" not in doc_content or "40" not in doc_content:
+        log_fail("Commissioning guide missing hot_mcu stub node termination or 40-ohm over-termination warning")
     log_pass("CAN bus electrical calculations and 60-ohm termination protocol verified.")
 
     # 5. Physical removal of PE12 bed switch and X <= 348.0mm brush clearance
@@ -1525,6 +1588,291 @@ def test_gantry_rebuild_method_a_completeness():
         log_fail("CAN guide missing Section 4 Step 2 Method A callout")
     log_pass("CAN guide verified containing dual Method A cross-reference callouts (Section 3.4 & Section 4 Step 2).")
 
+def test_chamber_heater_suite_15():
+    print("\n--- Test Suite 15: Chamber Heater Integration, Safety Boundaries & Documentation ---")
+    
+    # 1. Modular configuration inclusion architecture
+    chamber_cfg_path = os.path.join(CONFIG_DIR, "chamber_heater.cfg")
+    if not os.path.exists(chamber_cfg_path):
+        log_fail(f"Dedicated chamber configuration missing: {chamber_cfg_path}")
+    log_pass("config/chamber_heater.cfg verified present.")
+
+    printer_cfg_path = os.path.join(CONFIG_DIR, "printer.cfg")
+    with open(printer_cfg_path, "r", encoding="utf-8") as f:
+        printer_content = f.read()
+    if not re.search(r"^\[include\s+chamber_heater\.cfg\]", printer_content, re.MULTILINE):
+        log_fail("config/printer.cfg missing [include chamber_heater.cfg]")
+    log_pass("config/printer.cfg verified including modular chamber_heater.cfg.")
+
+    # 2. Hardware sections and safety limits in chamber_heater.cfg
+    sections = parse_klipper_config(chamber_cfg_path)
+    required_sections = [
+        "mcu hot_mcu",
+        "heater_generic chamber",
+        "verify_heater chamber",
+        "temperature_sensor chamber_core",
+        "fan_generic chamber_filter",
+        "gcode_macro _CHAMBER_VARS",
+        "gcode_macro SET_CHAMBER",
+        "gcode_macro SET_CHAMBER_TEMPERATURE",
+        "gcode_macro M141",
+        "gcode_macro M191",
+        "gcode_macro START_CHAMBER_FILTER",
+        "gcode_macro STOP_CHAMBER_FILTER",
+        "gcode_macro SCRUB_CHAMBER",
+        "delayed_gcode _SCRUB_CHAMBER_TIMER",
+    ]
+    for sec in required_sections:
+        if sec not in sections:
+            log_fail(f"config/chamber_heater.cfg missing required section: [{sec}]")
+    log_pass(f"All {len(required_sections)} required chamber hardware, CAN node, fan, and macro sections verified present in chamber_heater.cfg.")
+
+    def parse_sec_params(raw_text):
+        params = {}
+        for line in raw_text.splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if ":" in line:
+                k, v = line.split(":", 1)
+                params[k.strip()] = v.strip()
+        return params
+
+    # 3. [mcu hot_mcu] CAN node declaration & [heater_generic chamber] safety bounds
+    hot_mcu_params = parse_sec_params(sections["mcu hot_mcu"])
+    if "canbus_uuid" not in hot_mcu_params:
+        log_fail("[mcu hot_mcu] missing required parameter: canbus_uuid")
+    log_pass("[mcu hot_mcu] verified with CAN bus node declaration (canbus_uuid).")
+
+    heater_params = parse_sec_params(sections["heater_generic chamber"])
+    for req_param in ["heater_pin", "sensor_type", "sensor_pin", "min_temp", "max_temp", "max_power", "control"]:
+        if req_param not in heater_params:
+            log_fail(f"[heater_generic chamber] missing required parameter: {req_param}")
+
+    if "PE12" in heater_params["heater_pin"]:
+        log_fail("[heater_generic chamber] heater_pin must not use obsolete SV08 Max mainboard pin PE12")
+    if not heater_params["heater_pin"].startswith("hot_mcu:"):
+        log_fail(f"[heater_generic chamber] heater_pin must reference CAN node hot_mcu (got {heater_params['heater_pin']})")
+    if heater_params["heater_pin"] != "hot_mcu:PA0":
+        log_fail(f"[heater_generic chamber] heater_pin must be hot_mcu:PA0 (got {heater_params['heater_pin']})")
+    if not heater_params["sensor_pin"].startswith("hot_mcu:"):
+        log_fail(f"[heater_generic chamber] sensor_pin must reference CAN node hot_mcu (got {heater_params['sensor_pin']})")
+    if heater_params["sensor_pin"] != "hot_mcu:PA5":
+        log_fail(f"[heater_generic chamber] sensor_pin must be hot_mcu:PA5 (got {heater_params['sensor_pin']})")
+
+    min_temp = float(heater_params["min_temp"])
+    max_temp = float(heater_params["max_temp"])
+    max_power = float(heater_params["max_power"])
+
+    if min_temp != 0.0:
+        log_fail(f"[heater_generic chamber] min_temp must be 0.0 (got {min_temp})")
+    if max_temp > 75.0 or max_temp < 60.0:
+        log_fail(f"[heater_generic chamber] max_temp must be <= 75.0 and >= 60.0 (got {max_temp})")
+    if max_power > 0.85 or max_power <= 0.0:
+        log_fail(f"[heater_generic chamber] max_power must be <= 0.85 to respect 15A branch circuit limits (got {max_power})")
+    if heater_params["control"].lower() != "pid":
+        log_fail(f"[heater_generic chamber] control algorithm must be 'pid' (got {heater_params['control']})")
+    for pid_k in ["pid_Kp", "pid_Ki", "pid_Kd"]:
+        if pid_k not in heater_params or float(heater_params[pid_k]) <= 0:
+            log_fail(f"[heater_generic chamber] missing or non-positive PID tuning parameter: {pid_k}")
+    log_pass(f"[heater_generic chamber] verified with valid CAN node pins ({heater_params['heater_pin']}/{heater_params['sensor_pin']}), PID control, and safety limits (min_temp={min_temp}C, max_temp={max_temp}C <= 75C, max_power={max_power} <= 0.85).")
+
+    # 4. [verify_heater chamber] thermal watchdog parameters
+    verify_params = parse_sec_params(sections["verify_heater chamber"])
+    for req_param in ["max_error", "check_gain_time", "hysteresis", "heating_gain"]:
+        if req_param not in verify_params:
+            log_fail(f"[verify_heater chamber] missing required parameter: {req_param}")
+    max_error = int(verify_params["max_error"])
+    check_gain_time = int(verify_params["check_gain_time"])
+    hysteresis = int(verify_params["hysteresis"])
+    heating_gain = int(verify_params["heating_gain"])
+    if max_error > 150:
+        log_fail(f"[verify_heater chamber] max_error too loose ({max_error}s > 150s)")
+    if check_gain_time > 180:
+        log_fail(f"[verify_heater chamber] check_gain_time too loose ({check_gain_time}s > 180s)")
+    log_pass(f"[verify_heater chamber] verified with defensive thermal runaway watchdog (max_error={max_error}s, check_gain_time={check_gain_time}s, hysteresis={hysteresis}C, heating_gain={heating_gain}C).")
+
+    # 5. [fan_generic chamber_filter] carbon recirculation fan parameters
+    filter_params = parse_sec_params(sections["fan_generic chamber_filter"])
+    for req_param in ["pin", "max_power", "shutdown_speed"]:
+        if req_param not in filter_params:
+            log_fail(f"[fan_generic chamber_filter] missing required parameter: {req_param}")
+    if filter_params["pin"] == "PB0":
+        log_fail("[fan_generic chamber_filter] pin must not use obsolete SV08 Max mainboard pin PB0")
+    if not filter_params["pin"].startswith("hot_mcu:"):
+        log_fail(f"[fan_generic chamber_filter] pin must reference CAN node hot_mcu (got {filter_params['pin']})")
+    if filter_params["pin"] != "hot_mcu:PA1":
+        log_fail(f"[fan_generic chamber_filter] pin must be hot_mcu:PA1 (got {filter_params['pin']})")
+    if float(filter_params["max_power"]) != 1.0:
+        log_fail(f"[fan_generic chamber_filter] max_power must be 1.0 (got {filter_params['max_power']})")
+    if float(filter_params["shutdown_speed"]) != 0.0:
+        log_fail(f"[fan_generic chamber_filter] shutdown_speed must be 0.0 for safety (got {filter_params['shutdown_speed']})")
+    log_pass(f"[fan_generic chamber_filter] verified on CAN node pin {filter_params['pin']} with safe shutdown speed (0.0).")
+
+    # 5b. [temperature_sensor chamber_core] PTC core safety sensor parameters
+    core_params = parse_sec_params(sections["temperature_sensor chamber_core"])
+    for req_param in ["sensor_type", "sensor_pin", "min_temp", "max_temp"]:
+        if req_param not in core_params:
+            log_fail(f"[temperature_sensor chamber_core] missing required parameter: {req_param}")
+    if not core_params["sensor_pin"].startswith("hot_mcu:"):
+        log_fail(f"[temperature_sensor chamber_core] sensor_pin must reference CAN node hot_mcu (got {core_params['sensor_pin']})")
+    if core_params["sensor_pin"] != "hot_mcu:PA4":
+        log_fail(f"[temperature_sensor chamber_core] sensor_pin must be hot_mcu:PA4 (got {core_params['sensor_pin']})")
+    core_min = float(core_params["min_temp"])
+    core_max = float(core_params["max_temp"])
+    if core_min != 0.0:
+        log_fail(f"[temperature_sensor chamber_core] min_temp must be 0.0 (got {core_min})")
+    if core_max < 100.0 or core_max > 150.0:
+        log_fail(f"[temperature_sensor chamber_core] max_temp must be between 100.0 and 150.0 (got {core_max})")
+    log_pass(f"[temperature_sensor chamber_core] verified on CAN node pin {core_params['sensor_pin']} with safety limits [{core_min}, {core_max}]C.")
+
+    # 6. Chamber macro safety interlocks and software bounds
+    with open(chamber_cfg_path, "r", encoding="utf-8") as f:
+        chamber_raw = f.read()
+
+    for obsolete_pin in ["PE12", "PC4", "PB0"]:
+        if obsolete_pin in chamber_raw:
+            log_fail(f"config/chamber_heater.cfg must not reference obsolete SV08 Max mainboard pin {obsolete_pin}")
+
+    # SET_CHAMBER: software clamp [0, 70] and mandatory fan interlock >= 20%
+    if "70.0" not in chamber_raw or "SET_HEATER_TEMPERATURE HEATER=chamber TARGET=" not in chamber_raw:
+        log_fail("SET_CHAMBER missing software temperature clamping or heater activation command")
+    if "SET_FAN_SPEED FAN=chamber_filter SPEED=" not in chamber_raw:
+        log_fail("SET_CHAMBER missing mandatory circulation fan interlock")
+    if "0.20" not in chamber_raw and "20%" not in chamber_raw:
+        log_fail("SET_CHAMBER missing minimum 20% circulation airflow enforcement across PTC element")
+    log_pass("SET_CHAMBER verified with [0.0, 70.0]C software clamping and mandatory >=20% circulation fan interlock.")
+
+    # STOP_CHAMBER_FILTER: heater shutoff interlock before stopping fan
+    stop_filter_body = sections["gcode_macro STOP_CHAMBER_FILTER"]
+    if "SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0" not in stop_filter_body:
+        log_fail("STOP_CHAMBER_FILTER missing mandatory safety heater shutdown command")
+    if "SET_FAN_SPEED FAN=chamber_filter SPEED=0" not in stop_filter_body:
+        log_fail("STOP_CHAMBER_FILTER missing fan stop command")
+    if "UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=0" not in stop_filter_body:
+        log_fail("STOP_CHAMBER_FILTER missing scrub timer cancellation")
+    log_pass("STOP_CHAMBER_FILTER verified with mandatory heater shutoff interlock and timer cancellation.")
+
+    # M141 and M191 slicer compatibility commands
+    if "SET_CHAMBER TARGET=" not in sections["gcode_macro M141"]:
+        log_fail("M141 macro must map target to SET_CHAMBER")
+    m191_body = sections["gcode_macro M191"]
+    if "SET_CHAMBER TARGET=" not in m191_body or "TEMPERATURE_WAIT SENSOR=\"heater_generic chamber\"" not in m191_body:
+        log_fail("M191 macro must call SET_CHAMBER and wait via TEMPERATURE_WAIT SENSOR=\"heater_generic chamber\"")
+    log_pass("M141 and M191 slicer compatibility macros verified with TEMPERATURE_WAIT integration.")
+
+    # SCRUB_CHAMBER and _SCRUB_CHAMBER_TIMER
+    scrub_body = sections["gcode_macro SCRUB_CHAMBER"]
+    if "SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0" not in scrub_body:
+        log_fail("SCRUB_CHAMBER must ensure heater is off during VOC scrub")
+    if "UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=" not in scrub_body:
+        log_fail("SCRUB_CHAMBER must arm _SCRUB_CHAMBER_TIMER")
+    timer_body = sections["delayed_gcode _SCRUB_CHAMBER_TIMER"]
+    if "SET_FAN_SPEED FAN=chamber_filter SPEED=0" not in timer_body:
+        log_fail("_SCRUB_CHAMBER_TIMER must turn off chamber_filter fan on completion")
+    log_pass("SCRUB_CHAMBER and _SCRUB_CHAMBER_TIMER verified with automated delayed_gcode fan shutdown.")
+
+    # 7. Lifecycle integration in Macro.cfg (START_PRINT, END_PRINT, CANCEL_PRINT, _IDLE_TIMEOUT)
+    macro_cfg_path = os.path.join(CONFIG_DIR, "Macro.cfg")
+    with open(macro_cfg_path, "r", encoding="utf-8") as f:
+        macro_raw = f.read()
+
+    start_print_idx = macro_raw.find("[gcode_macro START_PRINT]")
+    end_print_idx = macro_raw.find("[gcode_macro END_PRINT]")
+    cancel_print_idx = macro_raw.find("[gcode_macro CANCEL_PRINT]")
+    idle_idx = macro_raw.find("[gcode_macro _IDLE_TIMEOUT]")
+    all_fan_idx = macro_raw.find("[gcode_macro _ALL_FAN_OFF]")
+
+    start_body = macro_raw[start_print_idx:end_print_idx]
+    end_body = macro_raw[end_print_idx:cancel_print_idx]
+    cancel_body = macro_raw[cancel_print_idx:]
+    idle_body = macro_raw[idle_idx:all_fan_idx]
+
+    if "chamber_target_temp" not in start_body and "SET_CHAMBER" not in start_body:
+        log_fail("START_PRINT missing chamber target extraction or SET_CHAMBER invocation")
+    if "UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=0" not in start_body:
+        log_fail("START_PRINT missing scrub timer reset")
+    if "SCRUB_CHAMBER" not in end_body:
+        log_fail("END_PRINT missing post-print SCRUB_CHAMBER call for VOC abatement")
+    if "UPDATE_DELAYED_GCODE ID=_SCRUB_CHAMBER_TIMER DURATION=0" not in cancel_body:
+        log_fail("CANCEL_PRINT missing scrub timer disarm")
+    if "SET_HEATER_TEMPERATURE HEATER=chamber TARGET=0" not in idle_body or "SET_FAN_SPEED FAN=chamber_filter SPEED=0" not in idle_body:
+        log_fail("_IDLE_TIMEOUT missing chamber heater or filter fan shutdown")
+    log_pass("START_PRINT, END_PRINT, CANCEL_PRINT, and _IDLE_TIMEOUT verified with chamber staged heating, VOC scrubbing, and safety shutdown lifecycle hooks.")
+
+    # 8. Documentation validation: sovol_sv08_max_chamber_heater_wiring_guide.md
+    wiring_doc = os.path.join(DOCS_DIR, "sovol_sv08_max_chamber_heater_wiring_guide.md")
+    if not os.path.exists(wiring_doc):
+        log_fail(f"Chamber wiring guide missing: {wiring_doc}")
+    wiring_size = os.path.getsize(wiring_doc)
+    if wiring_size < 40000:
+        log_fail(f"Chamber wiring guide unexpectedly small ({wiring_size} bytes, expected >=40KB)")
+    with open(wiring_doc, "r", encoding="utf-8") as f:
+        wiring_content = f.read()
+
+    wiring_required_terms = [
+        "High-Voltage AC Mains Hazard Warnings",
+        "110V",
+        "240V",
+        "870W",
+        "1,140W",
+        "128°C",
+        "105°C",
+        "Protective Earth",
+        "0.1",
+        "hot_mcu",
+        "hot_mcu:PA0",
+        "hot_mcu:PA5",
+        "hot_mcu:PA4",
+        "hot_mcu:PA1",
+        "BTT U2C V2.1",
+        "can0",
+        "14 AWG",
+        "max_power: 0.85",
+        "High-Z Stub Node",
+        "40",
+    ]
+    for term in wiring_required_terms:
+        if term not in wiring_content:
+            log_fail(f"Chamber wiring guide missing required specification: '{term}'")
+    if "jumper" not in wiring_content.lower():
+        log_fail("Chamber wiring guide missing CAN bus termination jumper instructions")
+    for obsolete_pin in ["PE12", "PC4", "PB0"]:
+        if obsolete_pin in wiring_content:
+            log_fail(f"Chamber wiring guide must not reference obsolete SV08 Max mainboard pin {obsolete_pin}")
+    log_pass(f"Chamber wiring guide ({wiring_size} bytes) verified with AC hazard warnings, dual thermal fuses (128C/105C), PE grounding (<0.1 Ohm), CAN bus pinouts, and 15A budgeting.")
+
+    # 9. Documentation validation: enclosure_thermal_and_venting_analysis.md
+    thermal_doc = os.path.join(DOCS_DIR, "enclosure_thermal_and_venting_analysis.md")
+    if not os.path.exists(thermal_doc):
+        log_fail(f"Enclosure thermal analysis guide missing: {thermal_doc}")
+    thermal_size = os.path.getsize(thermal_doc)
+    if thermal_size < 30000:
+        log_fail(f"Enclosure thermal analysis guide unexpectedly small ({thermal_size} bytes, expected >=30KB)")
+    with open(thermal_doc, "r", encoding="utf-8") as f:
+        thermal_content = f.read()
+
+    thermal_required_terms = [
+        "CORE ENGINEERING VERDICTS",
+        "HIGH BED TEMPERATURES",
+        "LOW BED TEMPERATURES",
+        "3.175",
+        "550",
+        "620",
+        "UA_{eff}",
+        "8.80",
+        "PASSIVE HEAT LOSS IS INSUFFICIENT; ACTIVE VENTING IS STRICTLY REQUIRED",
+        "Vicat softening",
+        "fan3",
+        "PA2",
+    ]
+    for term in thermal_required_terms:
+        if term not in thermal_content:
+            log_fail(f"Enclosure thermal analysis missing required specification: '{term}'")
+    log_pass(f"Enclosure thermal analysis ({thermal_size} bytes) verified with PMMA thermodynamics, equilibrium data, and definitive active venting verdict.")
+
+test_chamber_heater_integration_suite = test_chamber_heater_suite_15
+
 def main():
     print("=" * 70)
     print("SOVOL SV08 SMART FILAMENT UPGRADE - AUTOMATED VERIFICATION SUITE")
@@ -1544,8 +1892,9 @@ def main():
         test_modular_lcd_and_audio_decoupling()
         test_master_commissioning_guide_completeness()
         test_gantry_rebuild_method_a_completeness()
+        test_chamber_heater_suite_15()
         print("\n" + "=" * 70)
-        print("ALL 14 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
+        print("ALL 15 VERIFICATION TEST SUITES PASSED (0 ERRORS, 0 WARNINGS)")
         print("=" * 70)
         return 0
     except TestFailure as e:

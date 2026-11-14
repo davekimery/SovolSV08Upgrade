@@ -102,6 +102,11 @@
                                                  [Bus Impedance: 120Ω || 120Ω = 60 Ohms]
 ```
 
+> ### 💡 Chamber Heating & Active Enclosure Integration (Optional Upgrade)
+> When integrating the **Sovol SV08 Max Chamber Heater Module** and full acrylic enclosure:
+> - **Hardware & Wiring Guide:** See [`docs/sovol_sv08_max_chamber_heater_wiring_guide.md`](./sovol_sv08_max_chamber_heater_wiring_guide.md) for 110V/220V AC wiring, CAN bus control via BTT U2C V2.1 (`can0` / `hot_mcu:PA0`), dual thermal fuses (128°C + 105°C), star-grounding, and branch circuit budgeting.
+> - **Thermal & Venting Dynamics:** See [`docs/enclosure_thermal_and_venting_analysis.md`](./enclosure_thermal_and_venting_analysis.md) for heat transfer equations ($UA_{eff} \approx 8.80\text{ W/K}$), equilibrium tables, and active venting requirements for PLA via `fan3` on mainboard pin `PA2`.
+
 ---
 
 ## Part 1: macOS Host eMMC Flashing & Headless Provisioning
@@ -709,6 +714,9 @@ $$R_{\text{total}} = \frac{R_1 \times R_2}{R_1 + R_2} = \frac{120 \times 120}{12
 3. **Cartographer V4 CAN (Probe):**
    - Locate the 120-ohm termination jumper pins (or solder bridge pads on some V4 variants).
    - **INSTALL** the jumper shunt (or bridge the pads). (This provides $R_2 = 120\ \Omega$ at the extreme physical end of the bus).
+4. **Sovol SV08 Max Chamber Module (`hot_mcu` - Optional Sub-Board):**
+   - Locate the 120-ohm termination jumper header on the `hot_mcu` board.
+   - **REMOVE** the jumper shunt. (Like the EBB36, `hot_mcu` connects into the U2C as a high-Z stub node; leaving this jumper installed drops bus impedance to $120/3 = \mathbf{40\ \Omega}$, causing packet corruption).
 
 ---
 
@@ -727,7 +735,7 @@ Before applying 24V power, verify bus impedance to prevent transceiver destructi
 │ 115.0 Ω – 125.0 Ω      │ FAIL (Under-Terminated) │ Only ONE terminator active. Check missing   │
 │                        │                         │ jumper on U2C or Cartographer.              │
 │ 38.0 Ω – 42.0 Ω        │ FAIL (Over-Terminated)  │ THREE terminators active (120/3). Remove    │
-│                        │                         │ the jumper from EBB36 Gen2!                 │
+│                        │                         │ the jumper from EBB36 Gen2 or hot_mcu!      │
 │ 0.0 Ω – 2.0 Ω          │ FAIL (Dead Short)       │ Short circuit between CAN_H and CAN_L wires.│
 │ Infinite (O.L. / Open) │ FAIL (Open Circuit)     │ Broken wire, disconnected plug, or no 120R. │
 └────────────────────────┴─────────────────────────┴─────────────────────────────────────────────┘
@@ -857,6 +865,9 @@ The stock SV08 included a mechanical microswitch on the rear-right bed extrusion
 5. Unplug the JST-XH connector from mainboard socket `PE12`.
 6. Remove the switch assembly and harness from the printer completely.
 
+> **Note on Chamber Heater Control Architecture:**
+> On the standard Sovol SV08, the official Sovol SV08 Max Chamber Heater Module does not use mainboard socket `PE12`; it connects directly over CAN bus via the BigTreeTech U2C V2.1 USB-to-CAN bridge on `can0` (1 Mbps SocketCAN) using dedicated CAN node `hot_mcu`. Refer to [`docs/sovol_sv08_max_chamber_heater_wiring_guide.md`](./sovol_sv08_max_chamber_heater_wiring_guide.md) for complete CAN wiring schematics.
+
 ---
 
 ## Part 5: Armored Turtle `AT_Brush` Gantry Mounting & Clearance
@@ -943,8 +954,11 @@ The `CALIBRATE_BRUSH_POS` macro in `config/Macro.cfg` provides an interactive ca
 3. **Data Isolation Check:** Measure resistance between `+24V` and `CAN_H` / `CAN_L`. Must be infinite open circuit ($OL$).
 4. **CAN Bus Impedance Measurement:** With power strictly OFF, measure DC resistance across `CAN_H` and `CAN_L`:
    - **Target:** **$58.0\ \Omega - 62.0\ \Omega$** ($120 \parallel 120 = 60\ \Omega$).
-   - Jumpers: U2C V2.1 jumper INSTALLED; Cartographer V4 jumper INSTALLED; EBB36 Gen2 jumper REMOVED.
-   - If reading is $\approx 40\ \Omega$, remove the termination jumper from EBB36 Gen2.
+   - Jumpers: U2C V2.1 jumper INSTALLED; Cartographer V4 jumper INSTALLED; EBB36 Gen2 jumper REMOVED; hot_mcu jumper REMOVED (if installed).
+   - If reading is $\approx 40\ \Omega$, remove the termination jumper from EBB36 Gen2 or `hot_mcu`.
+5. **Chamber Heater AC Ground & Thermal Cutoff Check (If Installed):**
+   - Measure resistance between the chamber heater aluminum housing and the printer chassis / AC power ground lug. Must be **$< 0.1\ \Omega$** (Protective Earth star-grounding).
+   - Verify continuity across the in-series 128°C thermal fuse and 105°C bi-metal switch prior to applying mains voltage.
 
 ---
 
@@ -1011,6 +1025,10 @@ STEPPER_BUZZ STEPPER=extruder
 1. Verify PT1000 ambient readout.
 2. Test dual 4010 fans: `M106 S128` (50%), `M106 S255` (100%), `M107` (off).
 3. Verify 3010 heatsink fan engages automatically when extruder temp exceeds $50^\circ\text{C}$.
+4. **Chamber Ventilation & Filtration Fan Checks:**
+   - Test rear exhaust fan (`fan3` on `PA2`): `SET_FAN_SPEED FAN=fan3 SPEED=1.0` then `SPEED=0.0` (or `M106 P3 S255` / `M107 P3`).
+   - Test recirculating filter fan: `SET_FAN_SPEED FAN=chamber_filter SPEED=1.0` then `SPEED=0.0`.
+   - Confirm chamber thermistor (`[heater_generic chamber]`) reads ambient temperature (20–28°C).
 
 #### 4.2 120W Rapido X PID Tuning
 Because the Rapido X ceramic core delivers 120W, run PID tuning with part cooling active:
@@ -1040,6 +1058,8 @@ SAVE_CONFIG
 ### Phase 5: Thermal Soaking & Quad Gantry Leveling (QGL to $< 0.0075\text{ mm}$)
 
 1. Heat bed to $65^\circ\text{C}$ and soak for 5 minutes: `M190 S65`.
+   > **Heated Enclosure Preheating Note:**
+   > For high-temperature materials (ABS, ASA, PC, PA-CF), preheat the chamber using `SET_CHAMBER TARGET=60` alongside the heated bed. Allow a 10–15 minute thermal soak ($\tau \approx 11.2\text{ min}$) to equilibrate gantry extrusions and the Cartographer V4 eddy probe before executing `QUAD_GANTRY_LEVEL` and bed mesh calibration. See [`docs/enclosure_thermal_and_venting_analysis.md`](./enclosure_thermal_and_venting_analysis.md) for soak dynamics.
 2. Home all axes: `G28`.
 3. Execute Quad Gantry Leveling:
    ```gcode
@@ -1184,6 +1204,10 @@ START_PRINT EXTRUDER=[nozzle_temperature_initial_layer] BED=[bed_temperature_ini
 ```gcode
 END_PRINT
 ```
+
+### Enclosure Temperature Slicer Commands & Active Venting Protocol
+- Slicer chamber temperature gcodes: `M141 S[chamber_temperature]` (setpoint) and `M191 S[chamber_temperature]` (wait for soak).
+- **Mandatory PLA Venting Rule:** When printing PLA (bed 55–65°C), the passive chamber reaches 44–47°C, which exceeds the PLA softening point and induces cold-zone heat creep. Ensure the slicer filament profile sets `fan3` (PA2 rear exhaust) to 100% or open the enclosure door/top lid.
 
 ---
 
