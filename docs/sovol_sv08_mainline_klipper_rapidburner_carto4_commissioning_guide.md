@@ -1153,10 +1153,10 @@ Klipper records backlash compensation ($\approx 0.005\text{ mm}$).
 4. Toolhead sweeps the entire bed at $350\text{ mm/s}$ without stopping, finishing in under 20 seconds.
 5. In `config/printer.cfg`, verify `[bed_mesh]` limits:
    ```ini
-   mesh_min: 25, 25
+   mesh_min: 25, 30
    mesh_max: 325, 315
    ```
-   *Y bound note:* Clamped to $Y \le 315\text{ mm}$ because Cartographer $Y=+27.8\text{ mm}$ offset means gantry reaches $Y=342.8\text{ mm}$, leaving safe clearance from the rear brush ($Y=358\text{ mm}$).
+   *Y bound note:* `mesh_min` Y must be $\ge 28\text{ mm}$ (set to $30\text{ mm}$) because Cartographer's $Y=+27.8\text{ mm}$ offset places the nozzle at $Y = 30 - 27.8 = 2.2\text{ mm}$ ($\ge 0$). `mesh_max` Y is clamped to $Y \le 315\text{ mm}$ for safe rear clearance from the brush ($Y=358\text{ mm}$).
 6. Save baseline mesh:
    ```gcode
    BED_MESH_PROFILE SAVE=default
