@@ -305,7 +305,7 @@ wget -O - https://raw.githubusercontent.com/Frix-x/klippain-shaketune/main/insta
 | **Processor Model** | STM32F103 | STM32G0B1 | STM32G0B1 | STM32F042 |
 | **Bootloader Offset** | **28KiB bootloader** | 0KiB (DFU system) | **8KiB bootloader** | **8KiB bootloader** |
 | **Clock Reference** | 8 MHz crystal | 8 MHz crystal | 8 MHz crystal | 8 MHz crystal |
-| **Comm Interface** | USB (PA11/PA12) | Candlelight (`gs_usb`) | CAN bus (PB0/PB1) | CAN bus (PB8/PB9) |
+| **Comm Interface** | USB (PA11/PA12) | Candlelight (`gs_usb`) | CAN bus (PB12/PB13) | CAN bus (PB8/PB9) |
 | **CAN Bus Speed** | N/A | 1,000,000 baud | 1,000,000 baud | 1,000,000 baud |
 | **Flashing Method** | MicroSD (`klipper.bin`) | `dfu-util` (USB DFU) | `flashtool.py` (over CAN) | `flashtool.py` (over CAN) |
 
@@ -396,11 +396,11 @@ If the board is blank, corrupted, or running older firmware:
 5. Download the verified Candlelight binary for U2C V2.1 (STM32G0B1):
    ```bash
    mkdir -p ~/u2c_firmware && cd ~/u2c_firmware
-   wget https://github.com/bigtreetech/U2C/raw/master/firmware/G0B1/G0B1_U2C_V2.1.bin
+   wget https://github.com/bigtreetech/U2C/raw/master/firmware/U2C_V2_STM32G0B1.bin
    ```
 6. Flash the binary:
    ```bash
-   sudo dfu-util -a 0 -d 0483:df11 -s 0x08000000:leave -D G0B1_U2C_V2.1.bin
+   sudo dfu-util -a 0 -d 0483:df11 -s 0x08000000:leave -D U2C_V2_STM32G0B1.bin
    ```
 7. Unplug and reconnect the U2C USB cable. Verify kernel binding:
    ```bash
@@ -416,7 +416,7 @@ The BTT EBB36 CAN Gen2 features an STM32G0B1CBT6 MCU, an onboard LIS2DW accelero
 
 #### Step 1: Katapult Bootloader Installation (via USB DFU)
 If the board does not have Katapult:
-1. Connect the EBB36 directly to the SV08 host (or Mac) via a USB-C data cable.
+1. Power off, **remove the `USB/CAN` mode jumper** on the EBB36 Gen2, and connect a USB-C data cable from the SV08 host to the **electronics-bay daughterboard's USB-C port** (keep 24V power connected through the adapter when flashing, per BTT documentation).
 2. Hold down the **BOOT** button on the EBB36, press and release the **RST** button, then release **BOOT**.
 3. Confirm DFU mode:
    ```bash
@@ -436,17 +436,17 @@ If the board does not have Katapult:
        Processor model (STM32G0B1)  --->
        Build Katapult deployment image (No)  --->
        Clock Reference (8 MHz crystal)  --->
-       Communication interface (CAN bus (on PB0/PB1))  --->
+       Communication interface (CAN bus (on PB12/PB13))  --->
        CAN bus speed (1000000)  --->
        Support bootloader entry on rapid double click of reset button (Yes)
        Status LED GPIO pin: (PA13)
    ```
-   Compile and flash Katapult:
+   Compile and flash Katapult (use `mass-erase:force:leave` for a clean write; an `Error during download get_status` after `Submitting leave request...` is normal as the MCU reboots out of DFU):
    ```bash
    make -j4
-   sudo dfu-util -a 0 -d 0483:df11 -s 0x08000000:leave -D ~/katapult/out/katapult.bin
+   sudo dfu-util -a 0 -d 0483:df11 -s 0x08000000:mass-erase:force:leave -D ~/katapult/out/katapult.bin
    ```
-5. Disconnect the temporary USB-C cable. Connect the EBB36 to the 4-conductor umbilical cable (24V, GND, CAN_H, CAN_L).
+5. Power off, disconnect the temporary USB-C cable from the daughterboard, **re-install the `USB/CAN` mode jumper** on the EBB36 Gen2 for CAN mode, and connect the daughterboard's 2-pin `CAN` header (`CAN_H`/`CAN_L`) to the U2C V2.1.
 
 #### Step 2: Klipper Firmware Compilation for EBB36 Gen2
 ```bash
@@ -455,14 +455,14 @@ make clean
 make menuconfig
 ```
 
-Configure exact parameters for EBB36 Gen2:
+Configure exact parameters for EBB36 Gen2 *(Note: Gen2 uses `PB12/PB13`, not the older Gen1 `PB0/PB1`)*:
 ```text
 [*] Enable extra low-level configuration options
     Micro-controller Architecture (STMicroelectronics STM32)  --->
     Processor model (STM32G0B1)  --->
     Bootloader offset (8KiB bootloader)  --->
     Clock Reference (8 MHz crystal)  --->
-    Communication interface (CAN bus (on PB0/PB1))  --->
+    Communication interface (CAN bus (on PB12/PB13))  --->
     (1000000) CAN bus speed
     GPIO pins to set at micro-controller startup: ()
 ```
@@ -487,7 +487,7 @@ With the U2C V2.1 powered and the umbilical connected:
    The script uploads the binary, verifies flash blocks, and triggers an MCU software reset.
 3. Verify Klipper runtime query:
    ```bash
-   python3 ~/klipper/scripts/canbus_query.py can0
+   ~/klippy-env/bin/python ~/klipper/scripts/canbus_query.py can0
    ```
    *Expected output:*
    `Found canbus_uuid=a1b2c3d4e5f6, Application: Klipper`
@@ -503,10 +503,20 @@ With the U2C V2.1 powered and the umbilical connected:
 
 The Cartographer V4 CAN probe integrates an STM32F042 MCU, an onboard ADXL345 accelerometer, and an eddy-current coil.
 
-#### Factory Pre-Flash Status
-Cartographer V4 CAN units are factory pre-flashed with the Katapult bootloader pre-configured for **1,000,000 baud CAN bus**.
+#### Factory Pre-Flash Status (USB Mode by Default)
+**Important:** Cartographer V4 units ship from the factory pre-flashed in **USB mode** (not CAN mode). Plugging a USB-mode Cartographer V4 into a live CAN header pulls `CAN_H`/`CAN_L` high (~3.2V) via its USB `D+` pull-up resistor and blocks the entire bus.
 
-#### Step 1: Compiling Cartographer Klipper Firmware
+Switch the Cartographer V4 to **CAN @ 1,000,000** over USB on the SV08 host **before** wiring it to the EBB36 Gen2's **5V** CAN port (`5V`, `GND`, `CAN_H`, `CAN_L` — **never 24V**):
+```bash
+cd ~
+git clone https://github.com/Cartographer3D/cartographer_firmware.git
+cd ~/cartographer_firmware
+./fw_update.sh --switch-to-can
+# Or use the local browser flasher hosted on the SV08:
+# ./fw_update.sh --web
+```
+
+#### Step 1: Compiling Cartographer Klipper Firmware (Manual Reference — STM32F042 CAN)
 ```bash
 cd ~
 git clone https://github.com/Cartographer3D/cartographer-klipper.git
@@ -547,7 +557,7 @@ python3 ~/katapult/scripts/flashtool.py -i can0 -u <CARTOGRAPHER_UUID> -f ~/cart
 
 With both the EBB36 Gen2 and Cartographer V4 wired to the bus:
 ```bash
-python3 ~/klipper/scripts/canbus_query.py can0
+~/klippy-env/bin/python ~/klipper/scripts/canbus_query.py can0
 ```
 *Expected output showing both nodes active:*
 ```text
@@ -558,7 +568,7 @@ Found canbus_uuid=7c8d9e0f1a2b, Application: Klipper
 #### Disambiguation Method
 If you are unsure which UUID corresponds to which MCU:
 1. Temporarily unplug the 4-pin JST-XH connector from the Cartographer V4 probe.
-2. Run `python3 ~/klipper/scripts/canbus_query.py can0`.
+2. Run `~/klippy-env/bin/python ~/klipper/scripts/canbus_query.py can0`.
 3. The **single remaining UUID** belongs to `can0` (EBB36 Gen2).
 4. Reconnect the Cartographer V4 and run the query again. The **newly appearing UUID** belongs to `scanner` (Cartographer V4).
 5. Bind both UUIDs in `config/printer.cfg`:
@@ -666,8 +676,9 @@ Name=can0
 
 [CAN]
 BitRate=1000000
-RestartSec=100ms
 ```
+> **Note:** Do **not** include `RestartSec=100ms` with the `gs_usb` Candlelight firmware on the BTT U2C V2.1—`gs_usb` rejects `RestartSec`, causing `systemd-networkd` to fail configuration and leave `can0` `DOWN` after boot.
+
 Apply the network configuration:
 ```bash
 sudo systemctl restart systemd-networkd
@@ -742,6 +753,8 @@ Before applying 24V power, verify bus impedance to prevent transceiver destructi
 ```
 
 **Do NOT power on the machine until the multimeter reads between 58 $\Omega$ and 62 $\Omega$.**
+
+> **EBB36 Gen2 Exception (Active USB/CAN Mux):** The BTT EBB36 Gen2 uses an active multiplexer IC controlled by the `USB/CAN` jumper to route the umbilical data pair between USB and CAN. When powered **OFF**, the mux chip is high-Z and isolates the EBB36's onboard `120R` resistor, so a cold resistance check at the U2C V2.1 screw terminals will read **~120 Ω** (only the U2C terminator) even when properly jumpered. Once powered **ON**, both transceivers actively bias `CAN_H` and `CAN_L` to **~1.5–2.5 VDC** idle relative to `GND`.
 
 ---
 
