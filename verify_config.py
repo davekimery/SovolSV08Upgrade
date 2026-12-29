@@ -1458,14 +1458,19 @@ def test_master_commissioning_guide_completeness():
         log_fail("Commissioning guide missing official Armbian Sovol SV08 Debian 13 (Trixie) image reference")
     log_pass("macOS host BalenaEtcher block flashing and official Armbian Sovol SV08 Trixie image verified.")
 
-    # 3. Multi-MCU compilation matrix with 28KiB bootloader
-    if "STM32F103" not in doc_content or "28KiB" not in doc_content:
-        log_fail("Commissioning guide missing STM32F103 28KiB bootloader specification")
+    # 3. Multi-MCU compilation matrix with ST-Link + 8KiB Katapult bootloader
+    if (
+        "STM32F103" not in doc_content
+        or "8KiB" not in doc_content
+        or "Katapult" not in doc_content
+        or "ST-Link" not in doc_content
+    ):
+        log_fail("Commissioning guide missing STM32F103 ST-Link + 8KiB Katapult bootloader specification")
     if "STM32G0B1" not in doc_content or "Candlelight" not in doc_content:
         log_fail("Commissioning guide missing BTT U2C / EBB36 STM32G0B1 firmware specifications")
     if "STM32F042" not in doc_content and "RP2040" not in doc_content:
         log_fail("Commissioning guide missing Cartographer V4 MCU firmware specifications")
-    log_pass("Multi-MCU compilation matrix verified (Mainboard 28KiB bootloader, U2C, EBB36, Cartographer).")
+    log_pass("Multi-MCU compilation matrix verified (Mainboard ST-Link + 8KiB Katapult bootloader, U2C, EBB36, Cartographer).")
 
     # 4. CAN bus electrical calculations and termination math
     if "120Ω || 120Ω = 60 Ohms" not in doc_content and "60 Ohms" not in doc_content:

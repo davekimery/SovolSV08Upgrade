@@ -25,7 +25,7 @@
    - [1.5 Initial SSH Access & KIAUH Mainline Deployment](#15-initial-ssh-access--kiauh-mainline-deployment)
 3. [Part 2: Multi-MCU Firmware Compilation & Flashing Sequences](#part-2-multi-mcu-firmware-compilation--flashing-sequences)
    - [2.1 Master Firmware Compilation Reference Matrix](#21-master-firmware-compilation-reference-matrix)
-   - [2.2 SV08 Mainboard MCU: STM32F103 (Mandatory 28KiB Bootloader)](#22-sv08-mainboard-mcu-stm32f103-mandatory-28kib-bootloader)
+   - [2.2 SV08 Mainboard MCU: STM32F103 (ST-Link + 8KiB Katapult Bootloader)](#22-sv08-mainboard-mcu-stm32f103-st-link--8kib-katapult-bootloader)
    - [2.3 BTT U2C V2.1 CAN Bridge: STM32G0B1 (Candlelight Firmware)](#23-btt-u2c-v21-can-bridge-stm32g0b1-candlelight-firmware)
    - [2.4 Toolhead MCU: BTT EBB36 CAN Gen2 (`can0`: STM32G0B1)](#24-toolhead-mcu-btt-ebb36-can-gen2-can0-stm32g0b1)
    - [2.5 Eddy Probe MCU: Cartographer V4 CAN (`scanner`: STM32F042)](#25-eddy-probe-mcu-cartographer-v4-can-scanner-stm32f042)
@@ -77,11 +77,11 @@
                 └───────────────────────┘        └───────────┬───────────┘
                                                              │
                            ┌─────────────────────────────────┼────────────────────────────────┐
-                           │ Internal USB                    │ Internal USB                   │ MicroSD Slot
+                           │ Internal USB                    │ Internal USB                   │ Internal USB / SWD
                            ▼                                 ▼                                ▼
                 ┌──────────────────────┐         ┌──────────────────────┐         ┌──────────────────────┐
                 │  BTT HDMI5 V1.2 LCD  │         │   BTT U2C V2.1 CAN   │         │ SV08 Mainboard MCU   │
-                │  (Touch + HDMI Audio)│         │ (STM32G0B1 Candle)   │         │ (STM32F103 28KiB BL) │
+                │  (Touch + HDMI Audio)│         │ (STM32G0B1 Candle)   │         │ (STM32F103 8KiB Kat.)│
                 └──────────────────────┘         └──────────┬───────────┘         └──────────────────────┘
                                                             │ [Terminator: 120Ω ON]
                                                             │
@@ -303,22 +303,45 @@ wget -O - https://raw.githubusercontent.com/Frix-x/klippain-shaketune/main/insta
 | **Klipper MCU ID** | `[mcu]` | N/A (Host USB Bridge) | `[mcu can0]` | `[mcu scanner]` |
 | **Architecture** | STMicroelectronics STM32 | STMicroelectronics STM32 | STMicroelectronics STM32 | STMicroelectronics STM32 |
 | **Processor Model** | STM32F103 | STM32G0B1 | STM32G0B1 | STM32F042 |
-| **Bootloader Offset** | **28KiB bootloader** | 0KiB (DFU system) | **8KiB bootloader** | **8KiB bootloader** |
+| **Bootloader Offset** | **8KiB bootloader** (Katapult) | 0KiB (DFU system) | **8KiB bootloader** | **8KiB bootloader** |
 | **Clock Reference** | 8 MHz crystal | 8 MHz crystal | 8 MHz crystal | 8 MHz crystal |
 | **Comm Interface** | USB (PA11/PA12) | Candlelight (`gs_usb`) | CAN bus (PB12/PB13) | CAN bus (PB8/PB9) |
 | **CAN Bus Speed** | N/A | 1,000,000 baud | 1,000,000 baud | 1,000,000 baud |
-| **Flashing Method** | MicroSD (`klipper.bin`) | `dfu-util` (USB DFU) | `flashtool.py` (over CAN) | `flashtool.py` (over CAN) |
+| **Flashing Method** | ST-Link V2 (Katapult) → `flashtool.py` (USB) | `dfu-util` (USB DFU) | `flashtool.py` (over CAN) | `flashtool.py` (over CAN) |
 
 ---
 
-### 2.2 SV08 Mainboard MCU: STM32F103 (Mandatory 28KiB Bootloader)
+### 2.2 SV08 Mainboard MCU: STM32F103 (ST-Link + 8KiB Katapult Bootloader)
 
-The SV08 mainboard features an STM32F103RET6 (or GD32F103 clone). It communicates directly with the Allwinner host over an internal USB trace (`PA11/PA12`).
+The SV08 mainboard (`STM32F103RET6` / `stm32f103xe`) communicates directly with the Allwinner H616 host over an internal USB trace (`PA11/PA12`) and ships with Sovol's factory MCU firmware (e.g., `v0.12.0-6-gbae6898-dirty-...-SPI-XI`).
 
-#### CRITICAL GUARDRAIL: 28KiB Bootloader Offset
-The factory mainboard is pre-programmed with a 28KiB bootloader. **You MUST select the 28KiB bootloader offset in `menuconfig`.** Selecting `No bootloader` or `32KiB` will overwrite the bootloader vector or cause Klipper to jump into unmapped flash, bricking the mainboard and requiring an external ST-Link programmer to recover!
+> **No MicroSD Bootloader:** The SV08's TF/MicroSD card slot connects to the **Allwinner H616 Linux host** (for booting OS images), **not** to the `STM32F103` printer MCU. Copying `klipper.bin` onto a MicroSD card is silently ignored, and a `28KiB` SD bootloader offset does **not** apply to the SV08.
+>
+> **Optional Timing:** Mainline Klipper `v0.13.0` still communicates cleanly with Sovol's factory `v0.12.0` mainboard MCU (it only shows a non-blocking `STEPPER_STEP_BOTH_EDGE` deprecation notice). Reflashing `[mcu]` can safely be deferred until convenient.
 
-#### Compilation Sequence
+#### Stage 1: One-Time Katapult Bootloader Flash via ST-Link V2 (SWD)
+1. **Power off completely and unplug AC mains.** Never power the mainboard from the 24V PSU while an ST-Link V2's 3.3V line is connected.
+2. Wire the **ST-Link V2** to the mainboard's 4-pin SWD header (`3V3`, `GND`, `SWDIO`, `SWCLK`).
+3. *(Optional Backup)* Read and save the factory flash image using STM32CubeProgrammer or `st-flash`.
+4. Compile **Katapult** for the SV08 mainboard (`cd ~/katapult && make clean && make menuconfig`):
+   ```text
+   Micro-controller Architecture (STMicroelectronics STM32)  --->
+   Processor model (STM32F103)  --->
+   Build Katapult deployment application (Do not build)  --->
+   Clock Reference (8 MHz crystal)  --->
+   Communication interface (USB (on PA11/PA12))  --->
+   Application start offset (8KiB offset)  --->
+   [*] Support bootloader entry on rapid double click of reset button
+   ```
+   Build with `make -j4` to generate `~/katapult/out/katapult.bin`.
+5. Perform a **Full Chip Erase** via STM32CubeProgrammer (or `st-flash erase`), then flash `katapult.bin` to address **`0x08000000`**.
+6. Disconnect the ST-Link V2 before restoring mains power.
+
+> **Direct ST-Link Alternative (No Bootloader):** If you bypass Katapult and flash Klipper directly via ST-Link V2, select `Bootloader offset (No bootloader)` in Klipper `menuconfig` and flash `klipper.bin` to `0x08000000`. Note that every future Klipper MCU update will then require re-attaching the ST-Link V2.
+
+#### Stage 2: Klipper Compilation & USB Flashing via `flashtool.py`
+Once the `8KiB` Katapult bootloader is installed, all future mainboard MCU updates happen over the internal USB link with no disassembly:
+
 ```bash
 cd ~/klipper
 make clean
@@ -330,7 +353,7 @@ Configure the interactive menu with these exact parameters:
 [*] Enable extra low-level configuration options
     Micro-controller Architecture (STMicroelectronics STM32)  --->
     Processor model (STM32F103)  --->
-    Bootloader offset (28KiB bootloader)  --->
+    Bootloader offset (8KiB bootloader)  --->
     Clock Reference (8 MHz crystal)  --->
     Communication interface (USB (on PA11/PA12))  --->
     USB ids  --->
@@ -338,32 +361,28 @@ Configure the interactive menu with these exact parameters:
         (614e) USB device ID
     GPIO pins to set at micro-controller startup: ()
 ```
-Press `Q` $\rightarrow$ `Y` to save the configuration.
-
-Compile the binary:
+Press `Q` $\rightarrow$ `Y` to save, then compile:
 ```bash
 make -j4
 ```
-The output file is generated at `~/klipper/out/klipper.bin`.
 
-#### MicroSD Card Flashing Procedure
-1. Format a MicroSD card (32GB or smaller) as **FAT32** with 4096-byte clusters.
-2. Copy `klipper.bin` from the SV08 host to the MicroSD card:
-   ```bash
-   scp sovol@sv08.local:~/klipper/out/klipper.bin ~/Desktop/klipper.bin
-   ```
-   Copy `klipper.bin` to the root directory of the MicroSD card.
-3. Power down the SV08.
-4. Insert the MicroSD card into the **internal TF card slot on the mainboard** (located inside the electronics bay, distinct from the external host display slot).
-5. Power on the printer.
-6. The mainboard status LED will blink rapidly for ~8–12 seconds while the bootloader flashes the firmware. When flashing completes, the LED stabilizes.
-7. Power down, remove the MicroSD card.
-8. Power on the printer and verify USB device detection over SSH:
-   ```bash
-   ls -la /dev/serial/by-id/
-   ```
-   *Expected output:*
-   `usb-Klipper_stm32f103xe_36FFDC054755303917531457-if00`
+Stop Klipper, reboot the mainboard into Katapult (or double-tap the mainboard reset button), and flash over USB:
+```bash
+sudo systemctl stop klipper
+python3 ~/katapult/scripts/flashtool.py -d /dev/serial/by-id/usb-Klipper_stm32f103xe_<ID> -r
+ls -la /dev/serial/by-id/
+# Confirm usb-katapult_stm32f103xe_<ID> appears, then flash:
+python3 ~/katapult/scripts/flashtool.py -d /dev/serial/by-id/usb-katapult_stm32f103xe_<ID> -f ~/klipper/out/klipper.bin
+sudo systemctl start klipper
+```
+
+Verify USB detection and the updated MCU firmware version:
+```bash
+ls -la /dev/serial/by-id/
+grep "Loaded MCU 'mcu'" ~/printer_data/logs/klippy.log | tail -n 3
+```
+*Expected device ID format:*
+`usb-Klipper_stm32f103xe_36FFDC054755303917531457-if00`
 
 ---
 
