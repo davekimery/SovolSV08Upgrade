@@ -1406,7 +1406,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
         self.assertIn('RESPOND TYPE=command MSG="action:prompt_end"', out_close)
 
     def test_native_fan_speed_capture_and_restore(self):
-        # PAUSE captures printer.fan.speed; RESUME restores it using M106_BASE
+        # PAUSE captures printer.fan.speed; RESUME restores it using M99106
         out_pause = self.render_macro(self.macro_macros, "PAUSE", fan0_speed=0.6, fan_speed=0.6)
         self.assertIn("saved_fan_speed VALUE=0.6", out_pause, "PAUSE must capture active fan speed")
 
@@ -1419,7 +1419,7 @@ class TestFilamentLogicDeep(unittest.TestCase):
             ext_target=240,
             ext_temp=240
         )
-        self.assertIn("M106_BASE S153", out_resume, "RESUME must restore captured fan speed via M106_BASE (0.6 * 255 = 153)")
+        self.assertIn("M99106 S153", out_resume, "RESUME must restore captured fan speed via M99106 (0.6 * 255 = 153)")
 
     def test_thermal_bounds_rapido_x(self):
         # Rapido X PT1000 allows temperatures up to 360C and clamps above 360C

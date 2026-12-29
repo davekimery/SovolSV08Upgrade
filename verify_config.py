@@ -1206,9 +1206,9 @@ def test_slicer_and_macro_safety():
     log_pass("LINE_PURGE verified adaptive priming with min_extrude_temp guard.")
 
     # 21. Native [fan] integration and fan3 chamber isolation
-    if "M106_BASE S{s_val}" not in m106_body or "M107_BASE" not in macro_content[macro_content.find("[gcode_macro M107]"):macro_content.find("[gcode_macro M600]")]:
-        log_fail("M106/M107 missing M106_BASE/M107_BASE native fan routing")
-    log_pass("Native [fan] integration verified with M106_BASE/M107_BASE routing.")
+    if "M99106 S{s_val}" not in m106_body or "M99107" not in macro_content[macro_content.find("[gcode_macro M107]"):macro_content.find("[gcode_macro M600]")]:
+        log_fail("M106/M107 missing M99106/M99107 native fan routing")
+    log_pass("Native [fan] integration verified with M99106/M99107 routing.")
 
 def test_klipper_rawconfigparser_simulation():
     print("\n--- Test Suite 9: Exact Klipper RawConfigParser Inline-Comment Simulation ---")
